@@ -111,7 +111,7 @@ export default function SplitOrdersDialog({ filters, filterLabel, onClose, onDon
             <div className="py-10 text-center text-slate-400">{loadErr || 'جارٍ التحميل…'}</div>
           ) : total === 0 ? (
             <div className="py-8 text-center text-slate-500 dark:text-slate-400">
-              مفيش طلبات «لا يرد» أو «مراجعة جديدة» في الفلتر ده.
+              مفيش طلبات «{filters.status}» في الفلتر ده.
             </div>
           ) : (
             <>

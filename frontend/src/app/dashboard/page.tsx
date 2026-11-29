@@ -51,8 +51,9 @@ const PASSED_SHIPPING = ['تم الشحن', 'تم التوصيل', 'جاري ا�
    states so the admin sees every failed delivery for one agent in a single
    view (pull tracking numbers → audit the confirmation call recordings). */
 const RETURNS_AUDIT_FILTER = 'مرتجعات (تدقيق)';
-/* Tabs where «توزيع بالأعداد» shows (the server moves only these statuses). */
-const SPLIT_TABS = ['لا يرد', 'مراجعة جديدة'];
+/* Tabs where «توزيع بالأعداد» shows (the server moves only these statuses;
+   «بانتظار واتساب» is its own status, so WhatsApp-held orders never move). */
+const SPLIT_TABS = ['لا يرد', 'مراجعة جديدة', 'جديد'];
 const RETURNS_AUDIT_STATUSES = ['جاري الإعادة', 'تم الإرجاع'];
 
 /* «مغلق» — orders the owner closed (won't ship). Admin-only virtual tab; they

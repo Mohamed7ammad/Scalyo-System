@@ -104,3 +104,13 @@ test('a bigger realistic split stays exact (173 orders, 5 girls)', () => {
   const targets = [target('1', 40), target('3', 40), target('5', 53), target('2', 20), target('4', 20)];
   check(planSplit({ orders: list, targets, count: 173, personOfEmail }), targets);
 });
+
+test('only the «لا يرد» / «مراجعة جديدة» / «جديد» tabs — never «بانتظار واتساب» or anything else', async () => {
+  const { splitOrders, SPLIT_STATUSES } = require('./orderSplit');
+  assert.deepEqual(SPLIT_STATUSES, ['لا يرد', 'مراجعة جديدة', 'جديد']);
+  const noPool = { connect: () => { throw new Error('must not touch the DB'); } };
+  for (const status of ['بانتظار واتساب', 'تم التأكيد', '', undefined]) {
+    await assert.rejects(splitOrders(noPool, { businessId: 1, scope: { where: 'true', params: [] }, body: {}, status }),
+      (e) => e.status === 400);
+  }
+});

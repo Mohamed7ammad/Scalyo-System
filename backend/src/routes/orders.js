@@ -1618,7 +1618,8 @@ router.post('/transfer', authenticate, requireAdminOrPermission('reassign_orders
 });
 
 /* ── POST /api/orders/split — «توزيع بالأعداد» (admin / reassigning TL) ───────
-   Splits the «لا يرد» / «مراجعة جديدة» orders of the CURRENT list filter between
+   Splits the «لا يرد» / «مراجعة جديدة» / «جديد» orders (one tab at a time — the
+   filter's status) of the CURRENT list filter between
    the agents she picks, an exact count each; an order never goes back to the
    person holding it. Body: { filters: {status, dateFrom, dateTo, product, agent,
    search, lost}, count, newest, allocations: [{agentId, count}], dryRun }.
@@ -1635,6 +1636,7 @@ router.post('/split', authenticate, requireAdminOrPermission('reassign_orders'),
     const scope = buildOrderScope({ user: req.user, query }, { reconfirm: false, resend: false });
     res.json(await orderSplit.splitOrders(pool, {
       businessId: req.user.business_id, scope, body: req.body, actor: req.user,
+      status: String(query.status ?? '').trim(),
     }));
   } catch (err) {
     if (err instanceof orderSplit.SplitError) return res.status(err.status).json({ error: err.message });

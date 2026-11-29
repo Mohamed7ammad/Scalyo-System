@@ -19,7 +19,11 @@
 
 const { agentAllowsProduct } = require('../utils/productRouting');
 
-const SPLIT_STATUSES = ['لا يرد', 'مراجعة جديدة'];
+/* The tabs it works on (owner: «لا يرد» 2026-11-28, «جديد» 2026-11-29). «بانتظار واتساب»
+   is its own status, so WhatsApp-held orders are never touched. One status per split. */
+const SPLIT_STATUSES = ['لا يرد', 'مراجعة جديدة', 'جديد'];
+/* «جديد» is confirmation work → review-only accounts are not offered it. */
+const EXCLUDE_TRACKS = { 'جديد': ['review'] };
 const MAX_TARGETS = 20;
 
 class SplitError extends Error {
@@ -133,7 +137,10 @@ function explain(picked, targets, okFor) {
    scope = { where, params } from the orders list's own filter builder, so the
    split covers exactly what she sees. body = { count, newest, allocations:
    [{ agentId, count }], dryRun }. Without allocations → just the summary. */
-async function splitOrders(pool, { businessId, scope, body, actor }) {
+async function splitOrders(pool, { businessId, scope, body, actor, status }) {
+  if (!SPLIT_STATUSES.includes(status)) throw new SplitError(400, `التوزيع بالأعداد بيشتغل على: ${SPLIT_STATUSES.join(' / ')}`);
+  const statuses = [status];
+  const excluded = EXCLUDE_TRACKS[status] ?? [];
   const newest = body?.newest === true;
   const allocations = Array.isArray(body?.allocations) ? body.allocations : [];
   const dryRun = body?.dryRun !== false;
@@ -157,10 +164,10 @@ async function splitOrders(pool, { businessId, scope, body, actor }) {
          FROM orders
         WHERE ${scope.where} AND btrim("Status") = ANY($${p + 1}::text[])
         ORDER BY "createdAt" ${newest ? 'DESC' : 'ASC'}, id ${newest ? 'DESC' : 'ASC'}`,
-      [...scope.params, SPLIT_STATUSES]);
+      [...scope.params, statuses]);
     const { rows: [{ n: otherStatus }] } = await client.query(
       `SELECT COUNT(*)::int AS n FROM orders WHERE ${scope.where} AND NOT (btrim("Status") = ANY($${p + 1}::text[]))`,
-      [...scope.params, SPLIT_STATUSES]);
+      [...scope.params, statuses]);
 
     /* Who holds them now (by person) + the agents she can pick. */
     const holders = new Map();
@@ -169,7 +176,8 @@ async function splitOrders(pool, { businessId, scope, body, actor }) {
       if (!holders.has(h.key)) holders.set(h.key, { key: h.key, name: h.name, count: 0 });
       holders.get(h.key).count += 1;
     }
-    const agents = users.filter((u) => u.can_receive).map((u) => {
+    const eligible = (u) => u.can_receive && !excluded.includes(u.agent_track);
+    const agents = users.filter(eligible).map((u) => {
       const person = personOfUser(u);
       return {
         id: u.id, name: u.name, email: u.email, track: u.agent_track, is_absent: u.is_absent,
@@ -181,7 +189,7 @@ async function splitOrders(pool, { businessId, scope, body, actor }) {
     const summary = {
       total: inFilter.length,
       other_status: otherStatus,
-      statuses: SPLIT_STATUSES,
+      statuses,
       holders: [...holders.values()].sort((a, b) => b.count - a.count),
       agents,
     };
@@ -200,8 +208,8 @@ async function splitOrders(pool, { businessId, scope, body, actor }) {
       if (quota === 0) continue;
       if (seen.has(id)) throw new SplitError(400, 'نفس البنت متكررة');
       seen.add(id);
-      const u = users.find((x) => x.id === id && x.can_receive);
-      if (!u) throw new SplitError(400, 'واحدة من البنات المختارات مش موظفة نشطة');
+      const u = users.find((x) => x.id === id && eligible(x));
+      if (!u) throw new SplitError(400, excluded.length ? 'واحدة من البنات المختارات مش موظفة تأكيد نشطة' : 'واحدة من البنات المختارات مش موظفة نشطة');
       if (u.is_absent) throw new SplitError(400, `${u.name} متسجلة غايبة النهارده`);
       targets.push({ id, name: u.name, email: u.email, person: personOfUser(u).key, allowed: u.allowed, quota });
     }
