@@ -2317,9 +2317,10 @@ export default function DashboardPage() {
             filters={{
               status: activeFilter, dateFrom: serverFilters.dateFrom, dateTo: serverFilters.dateTo,
               product: serverFilters.product, agent: serverFilters.agent, search: serverFilters.search,
+              lost: lostMode,
             }}
             filterLabel={[
-              `«${activeFilter}»`,
+              lostMode ? `«${activeFilter}» — الطلبات المفقودة` : `«${activeFilter}»`,
               startDate || endDate ? `من ${startDate || 'الأول'} لـ ${endDate || 'النهارده'}` : 'كل التواريخ',
               serverFilters.product ? `منتج: ${serverFilters.product}` : '',
               serverFilters.agent ? `مع: ${serverFilters.agent.split('@')[0]}` : '',
@@ -3677,8 +3678,8 @@ export default function DashboardPage() {
               </button>
             )}
 
-            {/* ── «توزيع بالأعداد» — split the «لا يرد» of the current filter by counts ── */}
-            {canReassign && !lostMode && SPLIT_TABS.includes(activeFilter) && (
+            {/* ── «توزيع بالأعداد» — split the current tab of the current filter by counts (live or lost queue) ── */}
+            {canReassign && SPLIT_TABS.includes(activeFilter) && (
               <button
                 onClick={() => setShowSplit(true)}
                 className="inline-flex items-center gap-2 px-4 py-2
