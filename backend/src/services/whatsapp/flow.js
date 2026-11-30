@@ -217,11 +217,27 @@ const trialGroup = (waPhone) => (CONTROL_DIGITS.includes(String(waPhone ?? '').s
                  this covers the 50 that were messaged on 2026-11-26/27.
    Then the order goes to (or stays with) an agent, tagged with the reason. */
 const MIN_ADDRESS_CHARS = 10;
+/* Thin = the courier can't find the door. Besides "too short": only the governorate
+   and a town («بنى سويف ببا», «اسيوط منقباد», «الدقهلية مركز اجا» — confirmed by a
+   tap on 2026-11-30, refused by the courier). Words that only repeat the governorate
+   or say "governorate / district / city" don't count; fewer than 3 real words and no
+   number (building / street / plus code) → thin. A phone number is not a number here. */
+const MIN_ADDRESS_WORDS = 3;
+const ADDRESS_FILLER = new Set(['محافظه', 'محافظة', 'مركز', 'مدينه', 'مصر', 'جمهوريه', 'العربيه']);
+function thinAddress(order) {
+  const addr = bt(order?.Address);
+  if (!bt(order?.City) || addr.length < MIN_ADDRESS_CHARS) return true;
+  const noPhone = latinDigits(addr).replace(/\d[\d\s-]{7,}\d/g, ' ');
+  if (/\d/.test(noPhone)) return false;
+  const gov = new Set(normText(order.City).split(' '));
+  const words = normText(noPhone).split(' ').filter((w) => w && !gov.has(w) && !ADDRESS_FILLER.has(w));
+  return words.length < MIN_ADDRESS_WORDS;
+}
 function confirmBlocker({ order, flow, otherOrders = 0 }) {
   if (order.is_lost_order === true) return 'lost';
   if (['support', 'cancel', 'voice'].includes(bt(flow?.tag))) return 'reconfirm';
   if (otherOrders > 0) return 'dup';
-  if (!bt(order.City) || bt(order.Address).length < MIN_ADDRESS_CHARS) return 'address';
+  if (thinAddress(order)) return 'address';
   return null;
 }
 
@@ -354,7 +370,7 @@ function mergeAddress(before, text) {
 function addressAnswer({ order, flow, text }) {
   if (bt(flow?.tag) !== 'address') return null;                        // we are not waiting for an address
   if (!isOneOf(TAP_DECIDES, order?.Status)) return null;               // somebody already settled the order
-  if (bt(order.Address).length >= MIN_ADDRESS_CHARS) return null;      // somebody already completed the address
+  if (!thinAddress(order)) return null;                                // somebody already completed the address
   if (isAutoReply(text) || !looksLikeAddress(text)) return null;
   return { address: mergeAddress(order.Address, text) };
 }
@@ -437,6 +453,6 @@ module.exports = {
   HOLD_STATUS, NEW_STATUS, CONFIRMED_STATUS, TAP_DECIDES, REMINDABLE, COMMITTED, DEFAULTS, TAGS,
   cleanParam, formatAmount, amountDue, messageParams, buttonPayload, parsePayload, templateComponents,
   outsideQuietHours, addMin, variantOf, sendAt, scheduleAfterSend, isWeak, trialGroup, dailyLimits, decideTap, replyText, canRemind,
-  normText, typedAction, isAck, isAutoReply, mediaOf, confirmBlocker, MIN_ADDRESS_CHARS,
+  normText, typedAction, isAck, isAutoReply, mediaOf, confirmBlocker, thinAddress, MIN_ADDRESS_CHARS,
   looksLikeAddress, mergeAddress, addressAnswer,
 };

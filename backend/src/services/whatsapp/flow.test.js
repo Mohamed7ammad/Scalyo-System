@@ -238,6 +238,15 @@ test('what stops «تأكيد» from confirming by itself: an earlier request, a
   assert.equal(flow.confirmBlocker({ order: { ...ok, City: '  ' }, flow: null }), 'address');
   assert.equal(flow.confirmBlocker({ order: { ...ok, Address: 'المنصورة' }, flow: null }), 'address');
   assert.equal(flow.confirmBlocker({ order: { ...ok, Address: null }, flow: null }), 'address');
+  /* only the governorate + a town: long enough, still no door (2026-11-30, #21812) */
+  for (const [City, Address] of [['بني سويف', 'بنى سويف ببا'], ['اسيوط', 'اسيوط منقباد'], ['الدقهلية', 'الدقهلية مركز اجا'],
+    ['الجيزة', 'اخر فيصل الجيزه'], ['المنيا', '01210831774'], ['الدقهلية', 'شارع الثورة'], ['المنوفية', 'اسطنها. مركز. الباجور. المنوفيه']]) {
+    assert.equal(flow.confirmBlocker({ order: { ...ok, City, Address }, flow: null }), 'address', Address);
+  }
+  for (const [City, Address] of [['الجيزة', 'الهرم - شارع ترسا 82'], ['القاهرة', 'مدينة نصر عباس العقاد بجوار جنينة مول'],
+    ['بني سويف', 'ببا شارع المحطة بجوار مسجد النور'], ['اسوان', '١السيل الشبراوي'], ['الإسكندرية', 'سيدي بشر قبلي ش خالد بن الوليد']]) {
+    assert.equal(flow.confirmBlocker({ order: { ...ok, City, Address }, flow: null }), null, Address);
+  }
   assert.deepEqual(flow.decideTap({ action: 'confirm', order: ok, flow: { tag: 'support' } }), { type: 'agent_needed', tag: 'reconfirm', release: true, reply: 'deposit' });
   assert.equal(flow.decideTap({ action: 'cancel', order: ok, flow: { tag: 'support' }, otherOrders: 3 }).type, 'cancel_requested', 'only «تأكيد» is gated');
 });
