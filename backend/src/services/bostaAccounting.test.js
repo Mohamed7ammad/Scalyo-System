@@ -240,3 +240,81 @@ test('expected transfer = balance at the cutoff − fee; held money is flagged, 
   assert.equal(next.complete, false, 'Thursday/Friday not closed yet');
   assert.equal(next.amount, -75, 'only the packing bought after the last cutoff so far, minus the fee');
 });
+
+/* ── stage 3 ─────────────────────────────────────────────────────────────── */
+const jwt = (payload) => `Bearer x.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
+
+test('tokenInfo reads the expiry from the JWT and never needs the network', () => {
+  const t = A.tokenInfo(jwt({ exp: Date.parse('2026-12-10T19:41:06Z') / 1000, iat: Date.parse('2026-11-26T19:41:06Z') / 1000 }), new Date('2026-12-02T10:00:00Z'));
+  assert.equal(t.expires_at, '2026-12-10T19:41:06.000Z');
+  assert.equal(t.issued_at, '2026-11-26T19:41:06.000Z');
+  assert.equal(t.days_left, 8);
+  assert.equal(t.expired, false);
+  const gone = A.tokenInfo(jwt({ exp: Date.parse('2026-12-01T00:00:00Z') / 1000 }), new Date('2026-12-02T00:00:00Z'));
+  assert.equal(gone.expired, true);
+  assert.equal(gone.hours_left, -24);
+  assert.equal(A.tokenInfo(null), null);
+  assert.equal(A.tokenInfo('Bearer not-a-jwt'), null);
+});
+
+test('fixTarget follows Bosta: back with us → returned, on its way back → returning, out again → shipped', () => {
+  assert.deepEqual(A.fixTarget({ state_code: 30, type_code: 20, cod: null }), { status: 'جاري الإعادة', why: 'returning', expected_cod: 0 });
+  assert.deepEqual(A.fixTarget({ state_code: 46, type_code: 20 }), { status: 'تم الإرجاع', why: 'returned', expected_cod: 0 });
+  assert.equal(A.fixTarget({ state_code: 49, type_code: 10 }).status, 'جاري الإعادة');
+  assert.deepEqual(A.fixTarget({ state_code: 41, type_code: 10, cod: '1689' }), { status: 'تم الشحن', why: 'in_transit', expected_cod: 1689 });
+  assert.equal(A.fixTarget({ state_code: 47, type_code: 10, cod: null }).status, 'تم الشحن', 'an exception may still deliver');
+});
+
+test('fixTarget never touches a real delivery, a lost parcel, or an unknown state', () => {
+  assert.deepEqual(A.fixTarget({ state_code: 45, type_code: 10 }), { status: null, why: 'delivered' });
+  assert.deepEqual(A.fixTarget({ state_code: 100, type_code: 10 }), { status: null, why: 'lost' });
+  assert.deepEqual(A.fixTarget(null), { status: null, why: 'unknown' });
+  assert.deepEqual(A.fixTarget({ state_code: null }), { status: null, why: 'unknown' });
+});
+
+test('syncedPrice = what Bosta collected + the deposit already paid', () => {
+  assert.equal(A.syncedPrice({ price: '1780', has_deposit: false, deposit: '0' }, '1689'), 1689);
+  assert.equal(A.syncedPrice({ price: '1780', has_deposit: true, deposit: '200' }, 1489), 1689);
+  assert.equal(A.syncedPrice({ price: '1780', has_deposit: false, deposit: '200' }, 1489), 1489, 'a deposit flag off means no deposit');
+});
+
+test('reportDue waits for the last day of the month to have LATE_DAYS for its money', () => {
+  assert.equal(A.reportDue('2026-11', '2026-12-02'), false);
+  assert.equal(A.reportDue('2026-11', '2026-12-03'), true);
+  assert.equal(A.prevMonth('2026-12-03'), '2026-11');
+  assert.equal(A.prevMonth('2027-01-05'), '2026-12');
+});
+
+test('monthReport counts only that month\'s open problems; owner cuts and caught-up transfers are not problems', () => {
+  const payload = {
+    to: '2026-11-30',
+    summary: {
+      ours: { orders: 10, asked: 10000, credited: 9500, short_amount: 300 },
+      bosta: { collected: 9500, fees: 700, kinds: {} },
+      wallet: { opening: 0, closing: 100, equation_ok: true },
+    },
+    cashouts: [{ day: '2026-11-11', amount: 5, expected: 10, diff: -5, caught_up_on: '2026-11-23' }],
+  };
+  const alerts = [
+    { kind: 'fake_delivery', severity: 'high', order_id: 1, expected: '1689', actual: '0', details: { delivered_day: '2026-11-29', bosta_state: 'In transit' } },
+    { kind: 'not_credited', severity: 'high', order_id: 2, expected: '500', actual: '0', details: { delivered_day: '2026-11-30' } },
+    { kind: 'not_credited', severity: 'high', order_id: 3, expected: '900', actual: '0', details: { delivered_day: '2026-11-20' }, resolved_at: '2026-11-22' },
+    { kind: 'not_credited', severity: 'high', order_id: 4, expected: '700', actual: '0', details: { delivered_day: '2026-12-01' } },
+    { kind: 'cod_short', severity: 'low', order_id: 5, expected: '1780', actual: '1689', details: { delivered_day: '2026-11-09', by_business: true } },
+    { kind: 'fee_size', severity: 'low', order_id: 6, details: { day: '2026-11-10', extra: 74.1 } },
+    { kind: 'cashout_short', severity: 'low', details: { day: '2026-11-11', held: 5, caught_up_on: '2026-11-23' } },
+  ];
+  const r = A.monthReport({ month: '2026-11', payload, alerts, fixes: [{ kind: 'price_sync', order_id: 9, before: { price: 10 }, after: { price: 9 }, fixed_by: 'x', fixed_at: 't' }], now: NOW });
+  assert.equal(r.open.fake_delivery.count, 1);
+  assert.equal(r.open.fake_delivery.amount, 1689);
+  assert.equal(r.open.not_credited.count, 1, 'the resolved one and December\'s one are not November\'s problems');
+  assert.equal(r.open.cod_cuts.amount, 91);
+  assert.equal(r.open.cod_cuts.by_you, 1);
+  assert.equal(r.open.fee_extra.amount, 74.1);
+  assert.equal(r.open.cashout_short.count, 0, 'caught up later');
+  assert.equal(r.problems, 2);
+  assert.equal(r.verdict, 'issues');
+  assert.equal(r.fixes.length, 1);
+  assert.equal(r.delivered.orders, 10);
+  assert.equal(A.monthReport({ month: '2026-11', payload, alerts: alerts.slice(4), now: NOW }).verdict, 'ok');
+});

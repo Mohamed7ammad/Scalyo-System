@@ -562,6 +562,103 @@ function summarizeDelivery(d) {
 }
 
 
+/* ════════════════════════════════════════════════════════════════════════════
+   Stage 3 — token, fixing a fake delivery, the monthly report
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/** The stored Bosta bearer's expiry, read from the JWT itself (no network, never the token). */
+function tokenInfo(bearer, now = new Date()) {
+  const raw = String(bearer || '').replace(/^bearer\s+/i, '').trim();
+  const part = raw.split('.')[1];
+  if (!part) return null;
+  let p;
+  try { p = JSON.parse(Buffer.from(part, 'base64url').toString('utf8')); } catch { return null; }
+  if (!p || !Number.isFinite(Number(p.exp))) return null;
+  const exp = new Date(Number(p.exp) * 1000);
+  const hours = (exp.getTime() - now.getTime()) / 3.6e6;
+  return {
+    expires_at: exp.toISOString(),
+    issued_at: Number.isFinite(Number(p.iat)) ? new Date(Number(p.iat) * 1000).toISOString() : null,
+    hours_left: Math.round(hours * 10) / 10,
+    days_left: Math.floor(hours / 24),
+    expired: hours <= 0,
+  };
+}
+
+/* What our order should say when Bosta's live state proves it was NOT delivered.
+   null status = don't touch it (really delivered, lost/damaged → talk to Bosta, unknown). */
+const RETURNED_TO_US = new Set([46, 60]);
+const RETURN_BOUND = new Set([48, 49]);   // terminated / cancelled after dispatch → on its way back
+function fixTarget(chk) {
+  if (!chk || chk.state_code === null || chk.state_code === undefined) return { status: null, why: 'unknown' };
+  const code = Number(chk.state_code);
+  if (code === 45) return { status: null, why: 'delivered' };
+  if (code >= 100) return { status: null, why: 'lost' };
+  if (RETURNED_TO_US.has(code)) return { status: 'تم الإرجاع', why: 'returned', expected_cod: 0 };
+  if (Number(chk.type_code) === 20 || RETURN_BOUND.has(code)) return { status: 'جاري الإعادة', why: 'returning', expected_cod: 0 };
+  return { status: 'تم الشحن', why: 'in_transit', expected_cod: chk.cod === null || chk.cod === undefined ? null : num(chk.cod) };
+}
+
+/* The price our order should carry after the owner cut the COD on Bosta:
+   what Bosta collected + the deposit the customer already paid. */
+function syncedPrice(order, collected) {
+  const deposit = order.has_deposit ? num(order.deposit) : 0;
+  return r2(num(collected) + deposit);
+}
+
+/** The month a stored alert belongs to (its delivery / Bosta day). */
+function alertDay(a) {
+  const d = a?.details ?? {};
+  return d.delivered_day ?? d.day ?? null;
+}
+
+/* The frozen end-of-month report: built from the same numbers the page shows, plus
+   what is still open for that month and what was fixed. No customer data. */
+function monthReport({ month, payload, alerts = [], fixes = [], now = new Date() }) {
+  const from = `${month}-01`, to = payload.to;
+  const mine = alerts.filter((a) => { const d = alertDay(a); return d && d >= from && d <= `${month}-31`; });
+  const open = mine.filter((a) => !a.resolved_at);
+  const pick = (kind) => open.filter((a) => a.kind === kind);
+  const money = (list, f) => r2(list.reduce((s, a) => s + f(a), 0));
+  const listOf = (list, f) => list.map((a) => ({ order_id: a.order_id, ...f(a) }));
+  const notCredited = pick('not_credited'), fake = [...pick('fake_delivery'), ...pick('returned_but_delivered')];
+  const cuts = pick('cod_short'), fees = open.filter((a) => a.kind === 'fee_size' || a.kind === 'fee_zone');
+  const short = pick('cashout_short').filter((a) => !a.details?.caught_up_on);
+  const s = payload.summary;
+  const problems = notCredited.length + fake.length + short.length + pick('duplicate').length
+    + cuts.filter((a) => a.severity !== 'low').length;
+  return {
+    month, from, to, generated_at: now.toISOString(),
+    delivered: { orders: s.ours.orders, asked: s.ours.asked, credited: s.ours.credited, short_amount: s.ours.short_amount,
+      waiting_amount: r2(num(s.ours.waiting_amount) + num(s.ours.late_amount)), late: s.ours.late ?? 0 },
+    bosta: { collected: s.bosta.collected, fees: s.bosta.fees, kinds: s.bosta.kinds },
+    wallet: s.wallet,
+    cashouts: (payload.cashouts ?? []).map((c) => ({ day: c.day, amount: c.amount, expected: c.expected ?? null, diff: c.diff ?? null, caught_up_on: c.caught_up_on ?? null })),
+    open: {
+      not_credited: { count: notCredited.length, amount: money(notCredited, (a) => num(a.expected)), list: listOf(notCredited, (a) => ({ amount: num(a.expected), day: alertDay(a) })) },
+      fake_delivery: { count: fake.length, amount: money(fake, (a) => num(a.expected)), list: listOf(fake, (a) => ({ amount: num(a.expected), day: alertDay(a), state: a.details?.bosta_state ?? null })) },
+      cod_cuts: { count: cuts.length, amount: money(cuts, (a) => num(a.expected) - num(a.actual)), by_you: cuts.filter((a) => a.details?.by_business).length },
+      fee_extra: { count: fees.length, amount: money(fees, (a) => num(a.details?.extra)) },
+      cashout_short: { count: short.length, amount: money(short, (a) => num(a.details?.held)) },
+    },
+    fixes: fixes.map((f) => ({ kind: f.kind, order_id: f.order_id, before: f.before, after: f.after, by: f.fixed_by, at: f.fixed_at })),
+    verdict: problems === 0 ? 'ok' : 'issues',
+    problems,
+  };
+}
+
+/** The report for a month is due once its last day's money has had LATE_DAYS to land. */
+function reportDue(month, today) {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  return daysBetween(last, today) > LATE_DAYS;
+}
+function prevMonth(today) {
+  const [y, m] = today.split('-').map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+
 module.exports = {
   START, LATE_DAYS, DELIVERED,
   num, r2, cairoDay, addDays, daysBetween, kindOf, rowMoney, askedAmount,
@@ -569,4 +666,5 @@ module.exports = {
   computeFindings, buildDays, monthSummary, cashoutList, summarizeDelivery,
   learnZonePrices, feeFindings, priceTable, zoneOf,
   payoutCutoff, cashoutsWithExpected, nextPayout,
+  tokenInfo, fixTarget, syncedPrice, alertDay, monthReport, reportDue, prevMonth,
 };

@@ -1781,6 +1781,34 @@ export interface BostaAccountingResponse {
   days: BostaAccountingDay[];
   cashouts: BostaCashout[];
   alerts: BostaAlert[];
+  /** the stored Bosta token's expiry (the token itself never reaches the browser) */
+  token: { expires_at: string; issued_at: string | null; hours_left: number; days_left: number; expired: boolean } | null;
+  reports: { month: string; generated_at: string }[];
+  fixes: BostaFix[];
+}
+export interface BostaFix {
+  id: number; alert_id: number | null; kind: 'fake_delivery' | 'price_sync'; order_id: number | null;
+  before: { status?: string; price?: number; expected_cod?: number | null } | null;
+  after: { status?: string; price?: number; expected_cod?: number | null } | null;
+  removed: { source: string; amount: number; agent_email: string | null }[] | null;
+  bosta: { state_code: number | null; state_value: string | null; hub: string | null } | null;
+  fixed_by: string | null; fixed_at: string; undone_at: string | null; undone_by: string | null;
+}
+export interface BostaMonthReport {
+  month: string; from: string; to: string; generated_at: string;
+  delivered: { orders: number; asked: number; credited: number; short_amount: number; waiting_amount: number; late: number };
+  bosta: { collected: number; fees: number; kinds: Record<string, { count: number; fees: number; money: number }> };
+  wallet: BostaAccountingResponse['summary']['wallet'];
+  cashouts: { day: string; amount: number; expected: number | null; diff: number | null; caught_up_on: string | null }[];
+  open: {
+    not_credited: { count: number; amount: number; list: { order_id: number; amount: number; day: string }[] };
+    fake_delivery: { count: number; amount: number; list: { order_id: number; amount: number; day: string; state: string | null }[] };
+    cod_cuts: { count: number; amount: number; by_you: number };
+    fee_extra: { count: number; amount: number };
+    cashout_short: { count: number; amount: number };
+  };
+  fixes: { kind: BostaFix['kind']; order_id: number | null; before: BostaFix['before']; after: BostaFix['after']; by: string | null; at: string }[];
+  verdict: 'ok' | 'issues'; problems: number;
 }
 export const getBostaAccounting = (month?: string) =>
   api.get<BostaAccountingResponse>('/api/bosta-accounting', { params: month ? { month } : {} });
@@ -1790,6 +1818,18 @@ export const reviewBostaAlert = (id: number, body: { note?: string; undo?: boole
   api.post<{ ok: true }>(`/api/bosta-accounting/alerts/${id}/review`, body);
 export const checkBostaCashout = (code: string, checked: boolean) =>
   api.post<{ ok: true }>(`/api/bosta-accounting/cashouts/${encodeURIComponent(code)}/check`, { checked });
+export const fixBostaAlert = (id: number) =>
+  api.post<{ ok: true; status: string; note: string; restocked: boolean | null; removed: { amount: number; agent_email: string | null }[] }>(`/api/bosta-accounting/alerts/${id}/fix`);
+export const syncBostaPrice = (id: number) =>
+  api.post<{ ok: true; before: number; after: number }>(`/api/bosta-accounting/alerts/${id}/sync-price`);
+export const undoBostaFix = (id: number) =>
+  api.post<{ ok: true; price: number }>(`/api/bosta-accounting/fixes/${id}/undo`);
+export const getBostaReport = (month: string) =>
+  api.get<BostaMonthReport>(`/api/bosta-accounting/reports/${month}`);
+export const rebuildBostaReport = (month: string) =>
+  api.post<BostaMonthReport>(`/api/bosta-accounting/reports/${month}`);
+export const getBostaAccountingStatus = () =>
+  api.get<{ red: boolean; count: number; reasons: string[] }>('/api/bosta-accounting/status');
 
 /* ── «الربط مع واتساب» — WhatsApp Cloud API connection (owner only) ─── */
 /** What the page may know about the saved keys — never the token or the app secret themselves. */

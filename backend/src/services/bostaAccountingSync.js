@@ -226,17 +226,18 @@ async function syncCycles(businessId, auth, http, counter) {
 }
 
 /* ── 3) a delivery's live state (summarized by A.summarizeDelivery — no customer data kept) ── */
-async function lookupDeliveries(businessId, apiKey, trackings, http, counter) {
-  /* hard daily ceiling, whatever the runs / button presses: ≤ MAX_LOOKUPS_DAY per rolling 24 h */
+async function lookupDeliveries(businessId, apiKey, trackings, http, counter, { force = false } = {}) {
+  /* hard daily ceiling, whatever the runs / button presses: ≤ MAX_LOOKUPS_DAY per rolling 24 h
+     (force = one owner button press; liveCheck applies its own ceiling) */
   const { rows: [{ used }] } = await pool.query(
     `SELECT COUNT(*)::int AS used FROM bosta_delivery_checks WHERE business_id = $1 AND checked_at > NOW() - INTERVAL '24 hours'`, [businessId]);
-  const room = Math.max(0, Math.min(MAX_LOOKUPS, MAX_LOOKUPS_DAY - used));
+  const room = force ? trackings.length : Math.max(0, Math.min(MAX_LOOKUPS, MAX_LOOKUPS_DAY - used));
   let n = 0;
   for (const trk of trackings.slice(0, room)) {
-    await sleep(GAP_MS);
+    if (!force) await sleep(GAP_MS);
     let data;
     try { data = await http(`${API}/deliveries/business/${encodeURIComponent(trk)}`, { Authorization: apiKey }); }
-    catch (e) { if (e instanceof TokenError) throw e; console.warn(`[bosta-accounting] lookup ${trk}: ${e.message}`); continue; }
+    catch (e) { if (e instanceof TokenError || force) throw e; console.warn(`[bosta-accounting] lookup ${trk}: ${e.message}`); continue; }
     counter.calls++;
     const s = A.summarizeDelivery(data?.data ?? data);
     await pool.query(
@@ -249,6 +250,29 @@ async function lookupDeliveries(businessId, apiKey, trackings, http, counter) {
     n++;
   }
   return n;
+}
+
+/* One delivery's state for the owner's «صلّح» button: a live GET while the daily room
+   allows (+10 above the cron's ceiling for button presses), else a check from the last 12 h. */
+async function liveCheck(businessId, trk, { http = makeHttp() } = {}) {
+  await schemaReady;
+  const { rows: [{ used }] } = await pool.query(
+    `SELECT COUNT(*)::int AS used FROM bosta_delivery_checks WHERE business_id = $1 AND checked_at > NOW() - INTERVAL '24 hours'`, [businessId]);
+  const stored = async () => (await loadChecks(businessId)).get(trk) ?? null;
+  if (used < MAX_LOOKUPS_DAY + 10) {
+    const { rows: [s] } = await pool.query(
+      `SELECT api_key FROM shipping_settings WHERE provider_name = 'bosta' AND is_active = true AND business_id = $1 LIMIT 1`, [businessId]);
+    if (s?.api_key) {
+      try {
+        await lookupDeliveries(businessId, s.api_key, [trk], http, { calls: 0 }, { force: true });
+        return stored();
+      } catch (e) {
+        console.warn(`[bosta-accounting] live check ${trk}: ${e.message}`);
+      }
+    }
+  }
+  const c = await stored();
+  return c && Date.now() - new Date(c.checked_at).getTime() < 12 * 3.6e6 ? c : null;
 }
 
 /* ── loaders shared by the sync and the page ──────────────────────────────── */
@@ -342,7 +366,7 @@ async function syncBusiness(businessId, { http = makeHttp(), now = new Date() } 
     return { ok: true, wallet, rows, alerts, calls: counter.calls };
   } catch (e) {
     const msg = e instanceof TokenError
-      ? 'توكن بوسطة انتهى أو مش متسجل — السيستم مش بيعمل تسجيل دخول لوحده. حدّث التوكن من صفحة الربط.'
+      ? 'توكن بوسطة انتهى أو مش متسجل. فحص الشحنات اللي كل ساعة بيجدده لوحده — لو الرسالة دي فضلت أكتر من ساعتين، ادخل صفحة ربط بوسطة.'
       : `تعذّر السحب من بوسطة: ${e.message}`;
     await pool.query(
       `UPDATE bosta_accounting_sync SET running_since = NULL, last_run_at = NOW(), last_error = $2, last_calls = $3 WHERE business_id = $1`,
@@ -359,4 +383,4 @@ async function activeBusinesses() {
   return rows.map((r) => r.business_id);
 }
 
-module.exports = { schemaReady, syncBusiness, activeBusinesses, loadOrders, loadRows, loadWallet, TokenError };
+module.exports = { schemaReady, syncBusiness, activeBusinesses, loadOrders, loadRows, loadWallet, loadChecks, liveCheck, makeHttp, TokenError };

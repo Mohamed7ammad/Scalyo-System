@@ -6,9 +6,11 @@
    opening this page calls Bosta zero times. Backend: routes/bostaAccounting.js. */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   getBostaAccounting, refreshBostaAccounting, reviewBostaAlert, checkBostaCashout,
-  type BostaAccountingResponse, type BostaAlert, type BostaAccountingDay,
+  fixBostaAlert, syncBostaPrice, undoBostaFix, rebuildBostaReport,
+  type BostaAccountingResponse, type BostaAlert, type BostaAccountingDay, type BostaFix,
 } from '@/lib/api';
 
 const fmt = (n: number | string | null | undefined) => Math.round(Number(n) || 0).toLocaleString('en-US');
@@ -152,10 +154,13 @@ const SEV_STYLE: Record<string, string> = {
 };
 const SEV_DOT: Record<string, string> = { high: 'bg-red-500', medium: 'bg-amber-500', low: 'bg-slate-400' };
 
-function AlertCard({ a, onReview }: { a: BostaAlert; onReview: (a: BostaAlert, undo: boolean) => void }) {
+type AlertAction = (a: BostaAlert, what: 'fix' | 'price') => void;
+function AlertCard({ a, onReview, onAction, busy }: { a: BostaAlert; onReview: (a: BostaAlert, undo: boolean) => void; onAction?: AlertAction; busy?: boolean }) {
   const t = alertText(a);
   const done = Boolean(a.resolved_at);
   const reviewed = Boolean(a.reviewed_at);
+  const canFix = !done && (a.kind === 'fake_delivery' || a.kind === 'returned_but_delivered') && a.order_status === 'تم التوصيل';
+  const canPrice = !done && a.kind === 'cod_short' && Boolean((a.details as Record<string, unknown>)?.by_business);
   return (
     <div className={`rounded-2xl border p-3.5 ${done || reviewed ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 opacity-75' : SEV_STYLE[a.severity]}`}>
       <div className="flex items-start gap-2.5">
@@ -174,6 +179,22 @@ function AlertCard({ a, onReview }: { a: BostaAlert; onReview: (a: BostaAlert, u
             {reviewed && <span>✓ اتراجعت{a.reviewed_by ? ` (${a.reviewed_by})` : ''} {fmtWhen(a.reviewed_at)}</span>}
           </div>
           {a.review_note && <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">ملاحظة: {a.review_note}</div>}
+          {onAction && (canFix || canPrice) && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {canFix && (
+                <button type="button" disabled={busy} onClick={() => onAction(a, 'fix')}
+                  className="text-xs font-semibold px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50">
+                  {busy ? 'بنسأل بوسطة…' : 'صلّح الأوردر عندنا'}
+                </button>
+              )}
+              {canPrice && (
+                <button type="button" disabled={busy} onClick={() => onAction(a, 'price')}
+                  className="text-xs font-semibold px-3 py-2 rounded-lg border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-800 hover:bg-indigo-50 disabled:opacity-50">
+                  خلّي المبلغ عندنا {fmt(a.actual)} زي بوسطة
+                </button>
+              )}
+            </div>
+          )}
         </div>
         {!done && (
           <button type="button" onClick={() => onReview(a, reviewed)}
@@ -184,6 +205,34 @@ function AlertCard({ a, onReview }: { a: BostaAlert; onReview: (a: BostaAlert, u
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+function FixRow({ f, onUndo }: { f: BostaFix; onUndo: (f: BostaFix) => void }) {
+  const removed = (f.removed ?? []).reduce((s, r) => s + Number(r.amount || 0), 0);
+  const who = (f.removed ?? []).map((r) => String(r.agent_email || '').split('@')[0]).filter(Boolean).join(' و ');
+  return (
+    <div className={`py-2.5 flex items-start justify-between gap-3 ${f.undone_at ? 'opacity-60' : ''}`}>
+      <div className="min-w-0 text-sm">
+        <div className="text-slate-800 dark:text-slate-200">
+          أوردر <b dir="ltr">#{f.order_id}</b>{' — '}
+          {f.kind === 'fake_delivery'
+            ? <>من «{f.before?.status}» لـ «{f.after?.status}»{removed ? <> · اتشالت عمولة تسليم <b>{fmt2(removed)} ج</b>{who ? ` من ${who}` : ''}</> : ''}</>
+            : <>المبلغ من {fmt2(f.before?.price)} لـ {fmt2(f.after?.price)} زي بوسطة</>}
+        </div>
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+          {f.fixed_by ? `${f.fixed_by} · ` : ''}{fmtWhen(f.fixed_at)}
+          {f.bosta?.state_value ? ` · بوسطة كانت بتقول: ${STATE_AR[f.bosta.state_value] ?? f.bosta.state_value}` : ''}
+          {f.undone_at ? ` · اترجع ${fmtWhen(f.undone_at)}` : ''}
+        </div>
+      </div>
+      {f.kind === 'price_sync' && !f.undone_at && (
+        <button type="button" onClick={() => onUndo(f)}
+          className="shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300">
+          رجّع السعر
+        </button>
+      )}
     </div>
   );
 }
@@ -263,6 +312,51 @@ export default function BostaAccountingPage() {
     catch { setNotice('تعذّر حفظ المراجعة'); }
   };
 
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const errText = (e: unknown, fallback: string) => (e as { response?: { data?: { error?: string } } })?.response?.data?.error || fallback;
+  const onAction: AlertAction = async (a, what) => {
+    if (what === 'fix') {
+      const ok = window.confirm(
+        `أوردر #${a.order_id}: السيستم هيسأل بوسطة عنه تاني دلوقتي.\n\n` +
+        'لو لسه ما اتسلمش:\n' +
+        '• حالته عندنا هتبقى زي بوسطة (مرتجع في الطريق / رجع المخزن / لسه بيتشحن)\n' +
+        '• عمولة التسليم هتتشال من البنت\n' +
+        '• عمولة التأكيد هتفضل ليها\n\n' +
+        'ولو بوسطة سلّمته بجد بعدين، هيرجع «تم التوصيل» لوحده وعمولة التسليم ترجع معاه.');
+      if (!ok) return;
+    } else {
+      const ok = window.confirm(
+        `أوردر #${a.order_id}: المبلغ المطلوب من العميل عندنا هيبقى ${fmt2(a.actual)} بدل ${fmt2(a.expected)}، زي ما عدّلته على بوسطة.\n\n` +
+        'ده بيظبط الإيراد في التقارير بس. العمولة مش بتتغير، وتقدر ترجّعه من «اللي اتصلح».');
+      if (!ok) return;
+    }
+    setBusyId(a.id);
+    setNotice('');
+    try {
+      if (what === 'fix') {
+        const { data: r } = await fixBostaAlert(a.id);
+        setNotice(`✓ ${r.note}${r.restocked ? ' — والقطعة رجعت المخزن' : ''}`);
+      } else {
+        const { data: r } = await syncBostaPrice(a.id);
+        setNotice(`✓ المبلغ اتعدّل من ${fmt2(r.before)} لـ ${fmt2(r.after)}`);
+      }
+      await load(month);
+    } catch (e) {
+      setNotice(errText(e, 'تعذّر التنفيذ'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+  const onUndo = async (f: BostaFix) => {
+    if (!window.confirm(`ترجّع مبلغ أوردر #${f.order_id} لـ ${fmt2(f.before?.price)}؟`)) return;
+    try { await undoBostaFix(f.id); setNotice('✓ السعر رجع زي ما كان'); await load(month); }
+    catch (e) { setNotice(errText(e, 'تعذّر الرجوع')); }
+  };
+  const onBuildReport = async (m: string) => {
+    try { await rebuildBostaReport(m); setNotice('✓ التقرير اتعمل'); await load(month); }
+    catch (e) { setNotice(errText(e, 'تعذّر عمل التقرير')); }
+  };
+
   const onCheck = async (code: string, checked: boolean) => {
     try { await checkBostaCashout(code, checked); await load(month); }
     catch { setNotice('تعذّر الحفظ'); }
@@ -303,6 +397,19 @@ export default function BostaAccountingPage() {
       {data && (
         <div className="text-[11px] text-slate-500 dark:text-slate-400 -mt-2">
           آخر سحب من بوسطة: {fmtWhen(data.sync?.last_ok_at)} · بيتسحب لوحده كل يوم الساعة 3:20 الفجر و12:20 الضهر
+          {data.token && !data.token.expired && (
+            <span className={data.token.days_left <= 1 ? 'text-amber-700 dark:text-amber-400' : ''}>
+              {' '}· مفتاح بوسطة شغال لحد {fmtWhen(data.token.expires_at)} وبيتجدد لوحده
+            </span>
+          )}
+        </div>
+      )}
+      {data?.token?.expired && (
+        <div className={`rounded-2xl border p-3 text-sm leading-relaxed ${data.token.hours_left < -2
+          ? 'border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-900 text-red-700 dark:text-red-300'
+          : 'border-amber-200 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 text-amber-800 dark:text-amber-300'}`}>
+          مفتاح بوسطة انتهى {fmtWhen(data.token.expires_at)}. فحص الشحنات اللي بيشتغل كل ساعة بيجدده لوحده من الإيميل والباسورد المتسجلين.
+          {data.token.hours_left < -2 ? ' عدّى أكتر من ساعتين وما اتجددش — ادخل صفحة ربط بوسطة واتأكد إن الإيميل والباسورد صح.' : ' استنى ساعة.'}
         </div>
       )}
       {notice && <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/30 px-3 py-2 text-sm text-indigo-800 dark:text-indigo-200">{notice}</div>}
@@ -337,6 +444,24 @@ export default function BostaAccountingPage() {
                   {fmtMonth(m)}
                 </button>
               ))}
+            </div>
+          )}
+
+          {/* Monthly reports */}
+          {(data.reports.length > 0 || data.month < data.today.slice(0, 7)) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {data.reports.map((r) => (
+                <Link key={r.month} href={`/dashboard/bosta-accounting/report?month=${r.month}`}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30">
+                  📄 تقرير {fmtMonth(r.month)}
+                </Link>
+              ))}
+              {data.month < data.today.slice(0, 7) && !data.reports.some((r) => r.month === data.month) && (
+                <button type="button" onClick={() => onBuildReport(data.month)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                  اعمل تقرير {fmtMonth(data.month)}
+                </button>
+              )}
             </div>
           )}
 
@@ -433,16 +558,27 @@ export default function BostaAccountingPage() {
               )}
             </div>
             {openMain.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">مفيش حاجة مفتوحة ✓</p>}
-            {openMain.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
+            {openMain.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} onAction={onAction} busy={busyId === a.id} />)}
             {openLow.length > 0 && (
               <button type="button" onClick={() => setShowLow((v) => !v)}
                 className="w-full text-right rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-600 dark:text-slate-300">
                 {showLow ? '▾' : '◂'} للعلم ({openLow.length}): خصومات عملتها انت، أسعار مناطق أبعد، أيام من غير تحويل، شحنات ملهاش أوردر
               </button>
             )}
-            {showLow && openLow.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
+            {showLow && openLow.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} onAction={onAction} busy={busyId === a.id} />)}
             {showDone && done.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
           </div>
+
+          {/* What was fixed */}
+          {data.fixes.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+              <div className="font-bold text-slate-900 dark:text-white">اللي اتصلح ({data.fixes.length})</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">كل تعديل اتعمل من الصفحة دي: كان إيه، بقى إيه، ومين عمله.</div>
+              <div className="mt-1 divide-y divide-slate-100 dark:divide-slate-800">
+                {data.fixes.map((f) => <FixRow key={f.id} f={f} onUndo={onUndo} />)}
+              </div>
+            </div>
+          )}
 
           {/* Day by day */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">

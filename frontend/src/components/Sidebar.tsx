@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { userRoles, type UserRole } from '@/lib/api';
+import { userRoles, getBostaAccountingStatus, type UserRole } from '@/lib/api';
 
 /* ── Nav item definitions ──────────────────────────────────────── */
 interface NavChild {
@@ -421,6 +421,9 @@ export default function Sidebar({
   const router   = useRouter();
   const [user,   setUser]   = useState<{ email: string; role: UserRole; roles?: UserRole[]; permissions?: string[]; plan_type?: string } | null>(null);
   const [isDark, setIsDark] = useState(false);
+  /* red dot on «محاسبة بوسطة»: an important alert, a stopped sync, or a token that didn't renew */
+  const [bostaRed, setBostaRed] = useState<string | null>(null);
+  const bostaCheckedAt = useRef(0);
 
   /* Navigating (tapping a link) closes the mobile drawer automatically. */
   useEffect(() => {
@@ -436,6 +439,16 @@ export default function Sidebar({
     // Sync toggle state with the class already set by the root layout script
     setIsDark(document.documentElement.classList.contains('dark'));
   }, []);
+
+  useEffect(() => {
+    if (!user || !userRoles(user).includes('admin')) return;
+    const onPage = pathname.startsWith('/dashboard/bosta-accounting');
+    if (!onPage && Date.now() - bostaCheckedAt.current < 5 * 60e3) return;
+    bostaCheckedAt.current = Date.now();
+    getBostaAccountingStatus()
+      .then(({ data }) => setBostaRed(data.red ? data.reasons.join(' · ') : null))
+      .catch(() => {});
+  }, [user, pathname]);
 
   /** Returns true if the current user may see this nav item */
   /* ── Multi-role visibility ──────────────────────────────────────────────────
@@ -619,12 +632,18 @@ export default function Sidebar({
                         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100'}
                     `}
                   >
-                    <span className={`shrink-0 transition-transform duration-150
+                    <span className={`relative shrink-0 transition-transform duration-150
                       ${active ? '' : 'group-hover/item:scale-110'}`}>
                       {item.icon}
+                      {item.href === '/dashboard/bosta-accounting' && bostaRed && rail && (
+                        <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-gray-900" />
+                      )}
                     </span>
                     {!rail && (
                       <span className="text-xs truncate leading-snug">{item.label}</span>
+                    )}
+                    {!rail && item.href === '/dashboard/bosta-accounting' && bostaRed && (
+                      <span title={bostaRed} className="mr-auto shrink-0 w-2.5 h-2.5 rounded-full bg-red-500" />
                     )}
                   </Link>
 

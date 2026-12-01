@@ -9,85 +9,18 @@ const authenticate     = require('../middleware/auth');
 const { requireAdmin } = require('../middleware/roleGuard');
 const A                = require('../services/bostaAccounting');
 const sync             = require('../services/bostaAccountingSync');
+const R                = require('../services/bostaAccountingReport');
+const F                = require('../services/bostaAccountingFix');
 
 const router = express.Router();
 const REFRESH_EVERY_MIN = 10;
 
-function monthRange(month) {
-  const m = /^(\d{4})-(\d{2})$/.exec(String(month || ''));
-  const today = A.cairoDay(new Date());
-  const [y, mo] = m ? [Number(m[1]), Number(m[2])] : [Number(today.slice(0, 4)), Number(today.slice(5, 7))];
-  const from = `${y}-${String(mo).padStart(2, '0')}-01`;
-  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  const to = `${y}-${String(mo).padStart(2, '0')}-${String(last).padStart(2, '0')}`;
-  return { month: from.slice(0, 7), from, to: to < today ? to : today, monthEnd: to, today };
-}
-
 router.get('/', authenticate, requireAdmin, async (req, res) => {
   const bid = req.user.business_id;
   try {
-    await sync.schemaReady;
-    const { month, from, to, monthEnd, today } = monthRange(req.query.month);
-    const [statusQ, wallet, ordersQ, alertsQ, checksQ, monthsQ] = await Promise.all([
-      pool.query(`SELECT * FROM bosta_accounting_sync WHERE business_id = $1`, [bid]),
-      sync.loadWallet(bid),
-      pool.query(
-        `SELECT id, btrim("BostaTrackingCode") AS trk, resend_previous_tracking AS prev, btrim("Status") AS status,
-                "ProductPrice" AS price, "hasDeposit" AS has_deposit, "depositAmount" AS deposit, delivered_at
-           FROM orders
-          WHERE business_id = $1 AND btrim("Status") = $2
-            AND delivered_at >= $3::timestamptz AND delivered_at < $4::timestamptz + INTERVAL '1 day'`,
-        [bid, A.DELIVERED, `${from}T00:00:00+02:00`, `${monthEnd}T00:00:00+02:00`]),
-      pool.query(
-        `SELECT a.id, a.kind, a.severity, a.order_id, a.tracking, a.expected, a.actual, a.details, a.first_seen, a.last_seen,
-                a.resolved_at, a.reviewed_at, a.reviewed_by, a.review_note, btrim(o."ProductName") AS product, btrim(o."Status") AS order_status
-           FROM accounting_alerts a LEFT JOIN orders o ON o.id = a.order_id
-          WHERE a.business_id = $1 AND (a.resolved_at IS NULL OR a.resolved_at > NOW() - INTERVAL '14 days')
-          ORDER BY (a.resolved_at IS NULL) DESC, (a.reviewed_at IS NULL) DESC,
-                   CASE a.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, a.first_seen DESC
-          LIMIT 300`, [bid]),
-      pool.query(`SELECT cashout_code, checked_by, checked_at FROM bosta_cashout_checks WHERE business_id = $1`, [bid]),
-      pool.query(`SELECT DISTINCT to_char(transaction_date AT TIME ZONE 'Africa/Cairo', 'YYYY-MM') AS m
-                    FROM bosta_wallet_tx WHERE business_id = $1 AND transaction_date >= '2026-11-01' ORDER BY 1 DESC`, [bid]),
-    ]);
-    const orders = ordersQ.rows;
-    /* this month's Bosta rows + the next ~2 weeks (orders delivered at month end are credited after it) */
-    const { rows } = await pool.query(
-      `SELECT row_id, cycle_id, fees_cycle_id, cycle_date, tracking, type, status, cod, cash_collected, online_amount, flex_amount, bosta_fees
-         FROM bosta_cycle_rows
-        WHERE business_id = $1 AND cycle_date >= $2::timestamptz - INTERVAL '10 days' AND cycle_date < $3::timestamptz + INTERVAL '16 days'`,
-      [bid, `${from}T00:00:00+02:00`, `${monthEnd}T00:00:00+02:00`]);
-    /* Bosta's price per governorate, learned from the last 90 days of shipments */
-    const { rows: priceRows } = await pool.query(
-      `SELECT type, status, size, dropoff_city, shipping_fees, raw->>'pickup_city' AS pickup_city
-         FROM bosta_cycle_rows WHERE business_id = $1 AND cycle_date >= NOW() - INTERVAL '90 days'`, [bid]);
-    /* what this month's shipments cost above their zone price (from the fee alerts) */
-    const { rows: [extra] } = await pool.query(
-      `SELECT COUNT(*)::int AS count, COALESCE(SUM((details->>'extra')::numeric), 0) AS amount
-         FROM accounting_alerts
-        WHERE business_id = $1 AND kind IN ('fee_size', 'fee_zone') AND details->>'day' BETWEEN $2 AND $3`, [bid, from, monthEnd]);
-
-    const summary = A.monthSummary({ wallet, rows, orders, from, to: monthEnd, today });
-    const checked = new Map(checksQ.rows.map((c) => [c.cashout_code, c]));
-    const due = new Map(A.cashoutsWithExpected(wallet).map((c) => [c.code, c]));
-    const cashouts = A.cashoutList(wallet, checked).filter((c) => c.day >= from && c.day <= monthEnd)
-      .map((c) => ({ ...c, expected: due.get(c.code)?.expected ?? null, diff: due.get(c.code)?.diff ?? null, caught_up_on: due.get(c.code)?.caught_up_on ?? null }));
-    const last = wallet[wallet.length - 1] ?? null;
-
+    const payload = await R.monthPayload(bid, req.query.month);
     res.set('Cache-Control', 'no-store');
-    res.json({
-      month, from, to, today,
-      months: monthsQ.rows.map((r) => r.m),
-      sync: statusQ.rows[0] ?? null,
-      wallet_now: last ? { balance: A.num(last.balance), as_of: last.transaction_date } : null,
-      next_payout: A.nextPayout(wallet, today),
-      summary: { bosta: summary.bosta, wallet: summary.wallet, ours: summary.ours,
-                 fee_extra: { count: extra.count, amount: A.r2(A.num(extra.amount)) } },
-      prices: A.priceTable(priceRows),
-      days: summary.days,
-      cashouts,
-      alerts: alertsQ.rows,
-    });
+    res.json(payload);
   } catch (err) {
     console.error('[bosta-accounting] page failed:', err.message);
     res.status(500).json({ error: 'تعذّر تحميل المحاسبة' });
@@ -153,5 +86,82 @@ router.post('/cashouts/:code/check', authenticate, requireAdmin, async (req, res
   }
 });
 
+const actorOf = (req) => ({ email: req.user.email || null, name: req.user.name || null });
+const fail = (res, err, what) => {
+  if (err instanceof F.FixError) return res.status(err.status).json({ error: err.message });
+  console.error(`[bosta-accounting] ${what} failed:`, err.message);
+  return res.status(500).json({ error: 'تعذّر الحفظ' });
+};
+
+/* «صلّح عندنا» on a fake delivery: Bosta is asked once more, then the order follows Bosta. */
+router.post('/alerts/:id/fix', authenticate, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'رقم غير صحيح' });
+  try { res.json(await F.fixFakeDelivery({ businessId: req.user.business_id, alertId: id, actor: actorOf(req) })); }
+  catch (err) { fail(res, err, 'fix'); }
+});
+
+/* «خلّي السعر زي بوسطة» on a COD cut the owner made on Bosta. */
+router.post('/alerts/:id/sync-price', authenticate, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'رقم غير صحيح' });
+  try { res.json(await F.syncPrice({ businessId: req.user.business_id, alertId: id, actor: actorOf(req) })); }
+  catch (err) { fail(res, err, 'sync-price'); }
+});
+
+/* «رجّع السعر» */
+router.post('/fixes/:id/undo', authenticate, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'رقم غير صحيح' });
+  try { res.json(await F.undoPrice({ businessId: req.user.business_id, fixId: id, actor: actorOf(req) })); }
+  catch (err) { fail(res, err, 'undo'); }
+});
+
+/* The frozen end-of-month report; POST rebuilds it (e.g. after fixing what it listed). */
+router.get('/reports/:month', authenticate, requireAdmin, async (req, res) => {
+  const month = String(req.params.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'شهر غير صحيح' });
+  try {
+    const r = await R.getReport(req.user.business_id, month);
+    if (!r) return res.status(404).json({ error: 'تقرير الشهر ده لسه ما اتعملش' });
+    res.set('Cache-Control', 'no-store');
+    res.json({ ...r.data, generated_at: r.generated_at });
+  } catch (err) { fail(res, err, 'report'); }
+});
+router.post('/reports/:month', authenticate, requireAdmin, async (req, res) => {
+  const month = String(req.params.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'شهر غير صحيح' });
+  const today = A.cairoDay(new Date());
+  if (month < A.START.slice(0, 7) || !A.reportDue(month, today)) {
+    return res.status(400).json({ error: `تقرير الشهر ده بيتعمل بعد ما الشهر يخلص بـ ${A.LATE_DAYS + 1} أيام (لحد ما آخر فلوسه توصل)` });
+  }
+  try { res.json(await R.saveReport(req.user.business_id, month)); }
+  catch (err) { fail(res, err, 'report rebuild'); }
+});
+
+/* The red dot on «محاسبة بوسطة» in the menu: one tiny query, no Bosta call. */
+router.get('/status', authenticate, requireAdmin, async (req, res) => {
+  const bid = req.user.business_id;
+  try {
+    await sync.schemaReady;
+    const [{ rows: [a] }, { rows: [s] }, { rows: [t] }] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS n FROM accounting_alerts WHERE business_id = $1 AND resolved_at IS NULL AND reviewed_at IS NULL AND severity = 'high'`, [bid]),
+      pool.query(`SELECT last_error, last_run_at FROM bosta_accounting_sync WHERE business_id = $1`, [bid]),
+      pool.query(`SELECT bearer_token FROM shipping_settings WHERE provider_name = 'bosta' AND is_active = true AND business_id = $1 LIMIT 1`, [bid]),
+    ]);
+    const tok = A.tokenInfo(t?.bearer_token);
+    /* the hourly in-transit check renews an expired token by itself — red only if it hasn't within 2 h */
+    const tokenStuck = tok ? tok.hours_left < -2 : false;
+    const reasons = [];
+    if (a.n) reasons.push(`${a.n} تنبيه مهم`);
+    if (s?.last_error) reasons.push('السحب من بوسطة واقف');
+    if (tokenStuck) reasons.push('مفتاح بوسطة انتهى وما اتجددش');
+    res.set('Cache-Control', 'no-store');
+    res.json({ red: reasons.length > 0, count: a.n, reasons });
+  } catch (err) {
+    res.json({ red: false, count: 0, reasons: [] });
+  }
+});
+
 module.exports = router;
-module.exports._monthRange = monthRange;
+module.exports._monthRange = R.monthRange;
