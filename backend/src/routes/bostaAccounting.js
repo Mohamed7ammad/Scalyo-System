@@ -57,6 +57,15 @@ router.get('/', authenticate, requireAdmin, async (req, res) => {
          FROM bosta_cycle_rows
         WHERE business_id = $1 AND cycle_date >= $2::timestamptz - INTERVAL '10 days' AND cycle_date < $3::timestamptz + INTERVAL '16 days'`,
       [bid, `${from}T00:00:00+02:00`, `${monthEnd}T00:00:00+02:00`]);
+    /* Bosta's price per governorate, learned from the last 90 days of shipments */
+    const { rows: priceRows } = await pool.query(
+      `SELECT type, status, size, dropoff_city, shipping_fees, raw->>'pickup_city' AS pickup_city
+         FROM bosta_cycle_rows WHERE business_id = $1 AND cycle_date >= NOW() - INTERVAL '90 days'`, [bid]);
+    /* what this month's shipments cost above their zone price (from the fee alerts) */
+    const { rows: [extra] } = await pool.query(
+      `SELECT COUNT(*)::int AS count, COALESCE(SUM((details->>'extra')::numeric), 0) AS amount
+         FROM accounting_alerts
+        WHERE business_id = $1 AND kind IN ('fee_size', 'fee_zone') AND details->>'day' BETWEEN $2 AND $3`, [bid, from, monthEnd]);
 
     const summary = A.monthSummary({ wallet, rows, orders, from, to: monthEnd, today });
     const checked = new Map(checksQ.rows.map((c) => [c.cashout_code, c]));
@@ -71,7 +80,9 @@ router.get('/', authenticate, requireAdmin, async (req, res) => {
       sync: statusQ.rows[0] ?? null,
       wallet_now: last ? { balance: A.num(last.balance), as_of: last.transaction_date } : null,
       next_payout: A.nextPayoutDay(today, paidToday),
-      summary: { bosta: summary.bosta, wallet: summary.wallet, ours: summary.ours },
+      summary: { bosta: summary.bosta, wallet: summary.wallet, ours: summary.ours,
+                 fee_extra: { count: extra.count, amount: A.r2(A.num(extra.amount)) } },
+      prices: A.priceTable(priceRows),
       days: summary.days,
       cashouts,
       alerts: alertsQ.rows,

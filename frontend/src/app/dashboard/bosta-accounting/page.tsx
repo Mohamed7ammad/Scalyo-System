@@ -48,6 +48,17 @@ const STATE_AR: Record<string, string> = {
 };
 const stateAr = (s: unknown) => (typeof s === 'string' && s ? STATE_AR[s] ?? s : null);
 const ROW_KIND_AR: Record<string, string> = { delivered: 'تسليم', returned: 'مرتجع', crp: 'استرجاع من العميل', exchange: 'استبدال' };
+const CITY_AR: Record<string, string> = {
+  'Cairo': 'القاهرة', 'Giza': 'الجيزة', 'El Kalioubia': 'القليوبية', 'Alexandria': 'الإسكندرية', 'Behira': 'البحيرة',
+  'Dakahlia': 'الدقهلية', 'Sharqia': 'الشرقية', 'Gharbia': 'الغربية', 'Monufia': 'المنوفية', 'Kafr Alsheikh': 'كفر الشيخ',
+  'Damietta': 'دمياط', 'Ismailia': 'الإسماعيلية', 'Port Said': 'بورسعيد', 'Suez': 'السويس', 'Fayoum': 'الفيوم',
+  'Bani Suif': 'بني سويف', 'Menya': 'المنيا', 'Assuit': 'أسيوط', 'Sohag': 'سوهاج', 'Qena': 'قنا', 'Luxor': 'الأقصر',
+  'Aswan': 'أسوان', 'Red Sea': 'البحر الأحمر', 'Matrouh': 'مطروح', 'North Coast': 'الساحل الشمالي', 'New Valley': 'الوادي الجديد',
+  'South Sinai': 'جنوب سيناء', 'North Sinai': 'شمال سيناء',
+};
+const cityAr = (c: unknown) => (typeof c === 'string' ? CITY_AR[c] ?? c : '—');
+const SIZE_AR: Record<string, string> = { 'Light Bulky': 'حجم كبير (Light Bulky)', 'White Bag': 'كيس كبير (White Bag)', 'X-Large': 'X-Large', 'Large': 'Large', 'Normal': 'عادي' };
+const sizeAr = (z: unknown) => (typeof z === 'string' ? SIZE_AR[z] ?? z : '—');
 
 type AlertText = { title: string; body: React.ReactNode };
 
@@ -102,6 +113,26 @@ function alertText(a: BostaAlert): AlertText {
         body: <>يوم {fmtShortDay(String(d.day))}: الأوردرات مجموعها {fmt2(exp)} ج، والمحفظة كاتبة {fmt2(act)} ج.</> };
     case 'cashout_skipped':
       return { title: 'مفيش تحويل في يوم تحويل', body: <>{fmtDay(String(d.day))} عدّى من غير تحويل. لو الفلوس اتحولت في التحويل اللي بعده يبقى اتأخرت بس.</> };
+    case 'fee_size':
+      return {
+        title: 'اتحسب بحجم أكبر وسعر أعلى',
+        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب <b>«{sizeAr(d.size)}»</b> بسعر شحن {fmt(act)} بدل {fmt(exp)} اللي بتدفعه عادةً هناك
+          {Number(d.quantity) > 1 ? ` (${String(d.quantity)} قطع)` : ' (قطعة واحدة)'}. الزيادة <b className="text-red-600 dark:text-red-400">{fmt2(d.extra as number)} ج</b> بالضريبة.
+          {' '}لو المنتج صغير، اطلب من بوسطة يرجّعوا الفرق.</>,
+      };
+    case 'fee_zone':
+      return {
+        title: 'اتحسب بسعر منطقة أبعد',
+        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب {fmt(act)} بدل {fmt(exp)} (زيادة {fmt2(d.extra as number)} ج بالضريبة). غالبًا العنوان الحقيقي للعميل في منطقة أبعد من المحافظة المكتوبة. لو العنوان فعلًا في {cityAr(d.city)}، يبقى غلط من بوسطة.</>,
+      };
+    case 'product_size_mixed': {
+      const sizes = (d.sizes ?? {}) as Record<string, number>;
+      return {
+        title: 'نفس المنتج بيتحسب مرة عادي ومرة حجم كبير',
+        body: <><b>{String(d.product)}</b>: {Object.entries(sizes).map(([k, v]) => `${sizeAr(k)} ×${v}`).join('، ')}.
+          {' '}{String(d.extra_count)} مرة اتحسب أغلى (متوسط الزيادة {fmt2(d.avg_extra as number)} ج)، و{String(d.normal_count)} مرة بالسعر العادي. اسأل بوسطة مقاسه إيه بالظبط عشان يتحسب بسعر واحد.</>,
+      };
+    }
     default:
       return { title: a.kind, body: null };
   }
@@ -353,7 +384,7 @@ export default function BostaAccountingPage() {
             {openLow.length > 0 && (
               <button type="button" onClick={() => setShowLow((v) => !v)}
                 className="w-full text-right rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-600 dark:text-slate-300">
-                {showLow ? '▾' : '◂'} للعلم ({openLow.length}): خصومات عملتها انت، أيام من غير تحويل، شحنات ملهاش أوردر
+                {showLow ? '▾' : '◂'} للعلم ({openLow.length}): خصومات عملتها انت، أسعار مناطق أبعد، أيام من غير تحويل، شحنات ملهاش أوردر
               </button>
             )}
             {showLow && openLow.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
@@ -433,6 +464,38 @@ export default function BostaAccountingPage() {
             {s.wallet.other !== 0 && <EqLine sign={s.wallet.other > 0 ? '+' : '−'} label="تسويات تانية" value={Math.abs(s.wallet.other)} />}
             <EqLine sign="−" label="اتحولك" value={s.wallet.cashouts} />
             <EqLine sign="=" label="الرصيد آخر الشهر" value={s.wallet.closing} strong />
+          </div>
+
+          {/* Bosta's prices */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-bold text-slate-900 dark:text-white">أسعار شحن بوسطة</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  السعر اللي بوسطة بتحاسبك بيه فعلًا في كل محافظة (آخر 3 شهور). كل شحنة بتتقارن بسعر محافظتها، ولو اتحسبت أغلى بتطلعلك فوق.
+                  على السعر ده بيتزود: تأمين 10 + فتح شحنة 5 + ضريبة 14%.
+                </div>
+              </div>
+              <div className="shrink-0 text-left">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">زيادة عن سعر المنطقة</div>
+                <div className={`text-lg font-bold tabular-nums ${s.fee_extra.amount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>{fmt(s.fee_extra.amount)} ج</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">{s.fee_extra.count} شحنة الشهر ده</div>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1.5 text-sm">
+              <div className="text-xs text-slate-500 dark:text-slate-400">المحافظة</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 text-left">تسليم</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 text-left">مرتجع</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 text-left">استرجاع</div>
+              {data.prices.map((p) => (
+                <div key={p.city} className="contents">
+                  <div className="text-slate-700 dark:text-slate-300 min-w-0">{cityAr(p.city)}{p.other.length > 0 && <span className="text-[11px] text-slate-500"> (وفيه منطقة بـ {p.other.join(' و ')})</span>}</div>
+                  <div className="tabular-nums text-left">{p.delivered ?? '—'}</div>
+                  <div className="tabular-nums text-left text-slate-500">{p.returned ?? '—'}</div>
+                  <div className="tabular-nums text-left text-slate-500">{p.crp ?? '—'}</div>
+                </div>
+              ))}
+            </div>
           </div>
 
           {/* Fees by kind */}

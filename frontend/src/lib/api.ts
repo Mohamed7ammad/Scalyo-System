@@ -1739,7 +1739,8 @@ export const getCapital = () => api.get<CapitalResponse>('/api/capital');
 /* ── «محاسبة بوسطة» — daily Bosta wallet reconciliation (owner only) ─── */
 export type BostaAlertKind =
   | 'not_credited' | 'fake_delivery' | 'returned_but_delivered' | 'cod_short' | 'cod_more' | 'duplicate'
-  | 'fee_math' | 'unmatched' | 'status_mismatch' | 'ledger_break' | 'cycle_mismatch' | 'cashout_skipped';
+  | 'fee_math' | 'unmatched' | 'status_mismatch' | 'ledger_break' | 'cycle_mismatch' | 'cashout_skipped'
+  | 'fee_size' | 'fee_zone' | 'product_size_mixed';
 export interface BostaAlert {
   id: number; kind: BostaAlertKind; severity: 'high' | 'medium' | 'low';
   order_id: number | null; tracking: string | null; expected: string | number | null; actual: string | number | null;
@@ -1766,7 +1767,10 @@ export interface BostaAccountingResponse {
     wallet: { opening: number | null; closing: number | null; cod_in: number; fees: number; cashouts: number; compensation: number;
               packing: number; transfer_fees: number; other: number; cashout_count: number; equation: number | null; equation_ok: boolean };
     ours: { orders: number; asked: number; credited: number; waiting: number; waiting_amount: number; late: number; late_amount: number; short_amount: number };
+    fee_extra: { count: number; amount: number };
   };
+  /** Bosta's base price per governorate (learned from the last 90 days), before insurance / opening / VAT */
+  prices: { city: string; delivered: number | null; returned: number | null; crp: number | null; other: number[]; count: number }[];
   days: BostaAccountingDay[];
   cashouts: BostaCashout[];
   alerts: BostaAlert[];

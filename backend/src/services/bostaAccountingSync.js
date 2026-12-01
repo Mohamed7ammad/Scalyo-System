@@ -255,7 +255,8 @@ async function lookupDeliveries(businessId, apiKey, trackings, http, counter) {
 async function loadOrders(businessId) {
   const { rows } = await pool.query(
     `SELECT id, btrim("BostaTrackingCode") AS trk, resend_previous_tracking AS prev, btrim("Status") AS status,
-            "ProductPrice" AS price, "hasDeposit" AS has_deposit, "depositAmount" AS deposit, delivered_at
+            "ProductPrice" AS price, "hasDeposit" AS has_deposit, "depositAmount" AS deposit, delivered_at,
+            btrim("ProductName") AS product, quantity
        FROM orders
       WHERE business_id = $1 AND ("BostaTrackingCode" IS NOT NULL OR resend_previous_tracking IS NOT NULL)
         AND (delivered_at >= $2 OR "createdAt" >= $2::timestamptz - INTERVAL '60 days')`,

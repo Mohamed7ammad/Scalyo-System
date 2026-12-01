@@ -135,6 +135,115 @@ function nextPayoutDay(today, paidToday) {
   return null;
 }
 
+
+/* ════════════════════════════════════════════════════════════════════════════
+   Stage 2 — every shipment's fee against the price Bosta itself charges for its zone.
+   Prices are LEARNED from the stored rows (no hand-typed table to go stale):
+     • zone  = the customer's governorate: dropoff city, but the PICKUP city for a
+               customer-return pickup (CRP), which Bosta prices where it collects;
+     • price = the base shipping fee most often charged there for a Normal parcel;
+     • tiers = any other Normal price seen ≥ 3 times there (e.g. Kalioubia 64 and 75):
+               real Bosta zones, not errors.
+   A shipment above its zone price is either a bigger size (Light Bulky / White Bag
+   — the only sizes that cost more; Large / X-Large cost the same as Normal) or a
+   one-off far-zone price (usually the real address is elsewhere). Bulk orders
+   (3+ pieces) are allowed to be big. VAT (14%) is added to every extra.
+   ════════════════════════════════════════════════════════════════════════════ */
+const VAT = 1.14;
+const TIER_MIN = 3;
+const BULK_QTY = 3;
+
+const rawOf = (r) => r.raw ?? r;
+function zoneOf(r) {
+  const raw = rawOf(r);
+  const kind = kindOf(r);
+  const city = kind === 'crp' ? (raw.pickup_city ?? r.pickup_city) : (raw.dropoff_city ?? r.dropoff_city);
+  return { kind, city: city || '—', key: `${kind}|${city || '—'}` };
+}
+const sizeOf = (r) => String(rawOf(r).size ?? r.size ?? 'Normal');
+const baseFee = (r) => num(rawOf(r).shipping_fees ?? r.shipping_fees);
+
+/** zone key → { price, tiers:Set, count } from the Normal parcels in `rows`. */
+function learnZonePrices(rows) {
+  const seen = new Map();
+  for (const r of rows) {
+    if (sizeOf(r) !== 'Normal') continue;
+    const z = zoneOf(r);
+    const m = seen.get(z.key) ?? seen.set(z.key, new Map()).get(z.key);
+    const f = baseFee(r);
+    m.set(f, (m.get(f) ?? 0) + 1);
+  }
+  const out = new Map();
+  for (const [key, m] of seen) {
+    const sorted = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    const count = sorted.reduce((s, [, c]) => s + c, 0);
+    if (count < TIER_MIN) continue;                                   // too few to know the price
+    out.set(key, { price: sorted[0][0], tiers: new Set(sorted.filter(([, c]) => c >= TIER_MIN).map(([f]) => f)), count });
+  }
+  return out;
+}
+
+/** The fee findings for rows since `start`; `learnFrom` = all stored rows (prices). */
+function feeFindings({ rows, learnFrom = rows, ordersByTrk, start = START }) {
+  const prices = learnZonePrices(learnFrom);
+  const alerts = [];
+  const perProduct = new Map();          // product → { normal, extra:[{size, extra}], sizes:{} }
+  for (const r of learnFrom) {
+    const o = ordersByTrk.get(String(r.tracking).trim());
+    if (!o?.product || num(o.quantity) >= BULK_QTY) continue;
+    const z = zoneOf(r); const p = prices.get(z.key); if (!p) continue;
+    const pp = perProduct.get(o.product) ?? perProduct.set(o.product, { normal: 0, extra: 0, extraSum: 0, sizes: {} }).get(o.product);
+    const size = sizeOf(r);
+    pp.sizes[size] = (pp.sizes[size] ?? 0) + 1;
+    const ex = baseFee(r) - p.price;
+    if (size !== 'Normal' && ex > 0.5) { pp.extra++; pp.extraSum += ex * VAT; } else pp.normal++;
+  }
+  const mixed = new Set();
+  for (const [product, pp] of perProduct) {
+    if (pp.extra >= 2 && pp.normal >= 2) {
+      mixed.add(product);
+      alerts.push({ kind: 'product_size_mixed', severity: 'medium', key: `product_size_mixed:${product}`, order_id: null, tracking: null,
+        expected: null, actual: r2(pp.extraSum), details: { product, sizes: pp.sizes, extra_count: pp.extra, normal_count: pp.normal, avg_extra: r2(pp.extraSum / pp.extra) } });
+    }
+  }
+  for (const r of rows) {
+    const day = cairoDay(r.cycle_date);
+    if (!day || day < start) continue;
+    const z = zoneOf(r); const p = prices.get(z.key); if (!p) continue;
+    const base = baseFee(r), size = sizeOf(r);
+    if (base <= p.price + 0.5) continue;
+    if (size === 'Normal' && p.tiers.has(base)) continue;            // a real second zone price
+    const trk = String(r.tracking).trim();
+    const o = ordersByTrk.get(trk);
+    const extra = r2((base - p.price) * VAT);
+    if (size !== 'Normal') {
+      if (o && num(o.quantity) >= BULK_QTY) continue;                // a bulk order may be big
+      alerts.push({ kind: 'fee_size', severity: o?.product && mixed.has(o.product) ? 'low' : 'medium', key: `fee_size:${r.row_id}`,
+        order_id: o?.id ?? null, tracking: trk, expected: p.price, actual: base,
+        details: { day, kind: z.kind, city: z.city, size, extra, quantity: o ? num(o.quantity) || 1 : null } });
+    } else {
+      alerts.push({ kind: 'fee_zone', severity: 'low', key: `fee_zone:${r.row_id}`, order_id: o?.id ?? null, tracking: trk,
+        expected: p.price, actual: base, details: { day, kind: z.kind, city: z.city, extra } });
+    }
+  }
+  return alerts;
+}
+
+/** The page's price list: per governorate, Bosta's delivered / returned / pickup price. */
+function priceTable(rows) {
+  const prices = learnZonePrices(rows);
+  const cities = new Map();
+  for (const [key, p] of prices) {
+    const [kind, city] = key.split('|');
+    if (!['delivered', 'returned', 'crp'].includes(kind)) continue;
+    const c = cities.get(city) ?? cities.set(city, { city, delivered: null, returned: null, crp: null, other: [], count: 0 }).get(city);
+    c[kind] = p.price;
+    if (kind === 'delivered') { c.count = p.count; c.other = [...p.tiers].filter((f) => f !== p.price).sort((a, b) => a - b); }
+  }
+  return [...cities.values()].filter((c) => c.delivered !== null || c.returned !== null)
+    .sort((a, b) => (a.delivered ?? 999) - (b.delivered ?? 999) || b.count - a.count);
+}
+
 /* ════════════════════════════════════════════════════════════════════════════
    computeFindings — every alert, plus the deliveries worth a live look at Bosta.
    orders: { id, trk, prev, status, price, has_deposit, deposit, delivered_at }
@@ -255,6 +364,9 @@ function computeFindings({ orders, rows, wallet, pickups = new Set(), checks = n
     if (!paidDays.has(d)) add({ kind: 'cashout_skipped', severity: 'low', key: `cashout_skipped:${d}`, order_id: null, tracking: null, expected: null, actual: 0, details: { day: d } });
   }
 
+  /* 4) every shipment's fee vs its zone's price (stage 2) */
+  for (const a of feeFindings({ rows, ordersByTrk, start })) add(a);
+
   return { alerts, needLookup: [...needLookup] };
 }
 
@@ -368,4 +480,5 @@ module.exports = {
   num, r2, cairoDay, addDays, daysBetween, kindOf, rowMoney, askedAmount,
   feeMathError, ledgerBreaks, signedAmounts, payoutDays, nextPayoutDay,
   computeFindings, buildDays, monthSummary, cashoutList, summarizeDelivery,
+  learnZonePrices, feeFindings, priceTable, zoneOf,
 };

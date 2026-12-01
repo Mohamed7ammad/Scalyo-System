@@ -159,3 +159,52 @@ test('a delivery doc keeps state, hub, courier and COD changes — nothing about
     cod_changes: [{ key: 'cod', time: 't1', to: 2999, from: null, role: 'BUSINESS_ADMIN' }] });
   assert.ok(!JSON.stringify(s).includes('+20111') && !JSON.stringify(s).includes('Customer'));
 });
+
+/* ── stage 2: fees vs the zone price ──────────────────────────────────────── */
+const feeRow = (id, trk, city, fee, extra = {}) => ({ row_id: id, tracking: trk, cycle_date: '2026-11-20T21:59:59Z', type: extra.type ?? 10, status: extra.status ?? 45,
+  raw: { dropoff_city: city, pickup_city: extra.pickup ?? 'Kafr Alsheikh', size: extra.size ?? 'Normal', shipping_fees: String(fee) } });
+
+test('zone prices are learned from Normal parcels; a second price seen 3+ times is a real zone tier', () => {
+  const rows = [
+    ...[1, 2, 3, 4, 5].map((i) => feeRow(`c${i}`, `C${i}`, 'Cairo', 64)),
+    ...[1, 2, 3].map((i) => feeRow(`k${i}`, `K${i}`, 'El Kalioubia', 75)), ...[4, 5, 6, 7].map((i) => feeRow(`k${i}`, `K${i}`, 'El Kalioubia', 64)),
+    ...[1, 2, 3].map((i) => feeRow(`p${i}`, `P${i}`, 'Kafr Alsheikh', 74, { type: 25, pickup: 'Cairo' })),
+    feeRow('few', 'F1', 'New Valley', 121),
+  ];
+  const p = A.learnZonePrices(rows);
+  assert.deepEqual([p.get('delivered|Cairo').price, [...p.get('delivered|El Kalioubia').tiers].sort()], [64, [64, 75]]);
+  assert.equal(p.get('crp|Cairo').price, 74, 'a customer-return pickup is priced at the CUSTOMER’s city');
+  assert.equal(p.has('delivered|New Valley'), false, 'one shipment is not enough to know a price');
+});
+
+test('fee findings: bigger size billed above the zone price, bulk orders allowed, one-off far zones, mixed products', () => {
+  const learn = [...Array(6)].map((_, i) => feeRow(`n${i}`, `N${i}`, 'Fayoum', 87));
+  const cribs = ['A', 'B', 'C', 'D'].map((x, i) => feeRow(`cr${x}`, `CR${x}`, 'Fayoum', i < 2 ? 152 : 87, { size: i < 2 ? 'Light Bulky' : 'X-Large' }));
+  const rows = [
+    ...learn, ...cribs,
+    feeRow('br', 'BR', 'Fayoum', 152, { size: 'Light Bulky' }),       // a bracelet billed as bulky
+    feeRow('bulk', 'BULK', 'Fayoum', 301, { size: 'Light Bulky' }),   // 10 dash cams: fine
+    feeRow('far', 'FAR', 'Fayoum', 121),                              // one-off far-zone price
+    feeRow('big', 'BIG', 'Fayoum', 87, { size: 'X-Large' }),          // X-Large at the normal price: fine
+  ];
+  const ordersByTrk = new Map([
+    ['BR', { id: 1, product: 'سوار', quantity: 1 }], ['BULK', { id: 2, product: 'داش كام', quantity: 10 }],
+    ...['A', 'B', 'C', 'D'].map((x, i) => [`CR${x}`, { id: 10 + i, product: 'سرير', quantity: 1 }]),
+    ...learn.map((r, i) => [r.tracking, { id: 100 + i, product: 'نظارة', quantity: 1 }]),
+  ]);
+  const f = A.feeFindings({ rows, ordersByTrk, start: '2026-11-01' });
+  const by = (k) => f.filter((a) => a.kind === k);
+  assert.deepEqual(by('fee_size').map((a) => [a.tracking, a.severity, a.details.extra]).sort(),
+    [['BR', 'medium', 74.1], ['CRA', 'low', 74.1], ['CRB', 'low', 74.1]], 'crib rows fold under the product alert');
+  assert.deepEqual(by('fee_zone').map((a) => [a.tracking, a.details.extra]), [['FAR', 38.76]]);
+  assert.deepEqual(by('product_size_mixed').map((a) => [a.details.product, a.details.extra_count, a.details.normal_count]), [['سرير', 2, 2]]);
+});
+
+test('price table: per governorate delivered / returned / pickup, cheapest first', () => {
+  const rows = [
+    ...[1, 2, 3].map((i) => feeRow(`a${i}`, `A${i}`, 'Alexandria', 68)),
+    ...[1, 2, 3].map((i) => feeRow(`r${i}`, `R${i}`, 'Alexandria', 58, { status: 46 })),
+    ...[1, 2, 3].map((i) => feeRow(`c${i}`, `C${i}`, 'Cairo', 64)),
+  ];
+  assert.deepEqual(A.priceTable(rows).map((c) => [c.city, c.delivered, c.returned]), [['Cairo', 64, null], ['Alexandria', 68, 58]]);
+});
