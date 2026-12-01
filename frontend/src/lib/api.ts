@@ -1740,7 +1740,7 @@ export const getCapital = () => api.get<CapitalResponse>('/api/capital');
 export type BostaAlertKind =
   | 'not_credited' | 'fake_delivery' | 'returned_but_delivered' | 'cod_short' | 'cod_more' | 'duplicate'
   | 'fee_math' | 'unmatched' | 'status_mismatch' | 'ledger_break' | 'cycle_mismatch' | 'cashout_skipped'
-  | 'fee_size' | 'fee_zone' | 'product_size_mixed';
+  | 'fee_size' | 'fee_zone' | 'product_size_mixed' | 'cashout_short';
 export interface BostaAlert {
   id: number; kind: BostaAlertKind; severity: 'high' | 'medium' | 'low';
   order_id: number | null; tracking: string | null; expected: string | number | null; actual: string | number | null;
@@ -1756,12 +1756,19 @@ export interface BostaAccountingDay {
 export interface BostaCashout {
   code: string; day: string; amount: number; before: number | null; after: number; transfer_fee: number;
   checked_at: string | null; checked_by: string | null;
+  /** what Bosta's own schedule made due (balance at the cutoff − the transfer fee) */
+  expected: number | null; diff: number | null; caught_up_on: string | null;
+}
+export interface BostaNextPayout {
+  day: string; cutoff: string; amount: number; complete: boolean;
+  cycles: { day: string; collected: number; fees: number; net: number; orders: number }[];
+  packing: number; compensation: number; transfer_fee: number; carried: number;
 }
 export interface BostaAccountingResponse {
   month: string; from: string; to: string; today: string; months: string[];
   sync: { last_run_at: string | null; last_ok_at: string | null; last_error: string | null; running_since: string | null; last_calls: number | null } | null;
   wallet_now: { balance: number; as_of: string } | null;
-  next_payout: string | null;
+  next_payout: BostaNextPayout | null;
   summary: {
     bosta: { collected: number; fees: number; kinds: Record<string, { count: number; fees: number; money: number }> };
     wallet: { opening: number | null; closing: number | null; cod_in: number; fees: number; cashouts: number; compensation: number;

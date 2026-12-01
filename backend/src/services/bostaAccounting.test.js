@@ -208,3 +208,35 @@ test('price table: per governorate delivered / returned / pickup, cheapest first
   ];
   assert.deepEqual(A.priceTable(rows).map((c) => [c.city, c.delivered, c.returned]), [['Cairo', 64, null], ['Alexandria', 68, 58]]);
 });
+
+/* ── payouts: Bosta's own schedule ────────────────────────────────────────── */
+test('payout cutoff: Wednesday pays through Monday, Monday pays through Friday', () => {
+  assert.equal(A.payoutCutoff('2026-12-02'), '2026-11-30');
+  assert.equal(A.payoutCutoff('2026-11-30'), '2026-11-27');
+  assert.equal(A.payoutCutoff('2026-12-01'), null);
+});
+
+test('expected transfer = balance at the cutoff − fee; held money is flagged, and caught up later', () => {
+  let id = 0, bal = 0;
+  const L = [];
+  const line = (category, amount, ts, extra = {}) => { const s = { 0: 1, 3: 1 }[category] ? 1 : -1; bal = Math.round((bal + s * amount) * 100) / 100; L.push({ bosta_id: ++id, category, amount: String(amount), balance: String(bal), transaction_date: ts, ...extra }); };
+  line(0, 1000, '2026-11-20T21:59:59Z');                                     // Fri 20
+  line(0, 500, '2026-11-21T21:59:59Z');                                      // Sat 21 (after Monday's cutoff)
+  line(18, 25, '2026-11-23T00:00:00Z', { transaction_id: 'TF1', cashout_id: 'MON23' });
+  line(2, 900, '2026-11-23T00:00:00Z', { transaction_id: 'MON23' });        // due 975 → 75 held
+  line(0, 300, '2026-11-22T21:59:59Z');                                      // Sun 22
+  line(0, 200, '2026-11-23T21:59:59Z');                                      // Mon 23
+  line(4, 50, '2026-11-24T09:00:00Z');                                       // packing after Wednesday's cutoff
+  line(18, 25, '2026-11-25T00:00:00Z', { transaction_id: 'TF2', cashout_id: 'WED25' });
+  line(2, 1050, '2026-11-25T00:00:00Z', { transaction_id: 'WED25' });       // 75 held + 500 + 300 + 200 − 25
+  const c = A.cashoutsWithExpected(L);
+  assert.deepEqual(c.map((x) => [x.code, x.expected, x.diff, x.caught_up_on ?? null]), [['MON23', 975, -75, '2026-11-25'], ['WED25', 1050, 0, null]]);
+  const f = A.computeFindings({ orders: [], rows: [], wallet: L, today: '2026-11-26', now: NOW });
+  assert.deepEqual(f.alerts.filter((a) => a.kind === 'cashout_short').map((a) => [a.severity, a.details.held]), [['low', 75]]);
+
+  const next = A.nextPayout(L, '2026-11-26');
+  assert.equal(next.day, '2026-11-30');
+  assert.equal(next.cutoff, '2026-11-27');
+  assert.equal(next.complete, false, 'Thursday/Friday not closed yet');
+  assert.equal(next.amount, -75, 'only the packing bought after the last cutoff so far, minus the fee');
+});

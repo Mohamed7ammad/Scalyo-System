@@ -133,6 +133,13 @@ function alertText(a: BostaAlert): AlertText {
           {' '}{String(d.extra_count)} مرة اتحسب أغلى (متوسط الزيادة {fmt2(d.avg_extra as number)} ج)، و{String(d.normal_count)} مرة بالسعر العادي. اسأل بوسطة مقاسه إيه بالظبط عشان يتحسب بسعر واحد.</>,
       };
     }
+    case 'cashout_short':
+      return {
+        title: d.caught_up_on ? 'بوسطة حوّلت أقل من المستحق (واتعوّض بعدين)' : 'بوسطة حوّلت أقل من المستحق',
+        body: <>تحويل {fmtDay(String(d.day))} كان المفروض حسب جدول بوسطة نفسها {fmt2(exp)} ج، واتحول {fmt2(act)} ج بس.
+          بوسطة احتفظت بـ <b className="text-red-600 dark:text-red-400">{fmt2(d.held as number)} ج</b>.
+          {d.caught_up_on ? ` الفلوس دي اتحولت كاملة في تحويل ${fmtDay(String(d.caught_up_on))}.` : ' ولسه ما اتحولتش — كلّم بوسطة.'}</>,
+      };
     default:
       return { title: a.kind, body: null };
   }
@@ -351,8 +358,8 @@ export default function BostaAccountingPage() {
                 <div className="text-lg font-bold tabular-nums">{fmt(data.wallet_now?.balance)}</div>
               </div>
               <div className="rounded-xl bg-white/10 px-3 py-2">
-                <div className="text-xs opacity-80">التحويل الجاي</div>
-                <div className="text-sm font-bold mt-0.5">{fmtDay(data.next_payout)}</div>
+                <div className="text-xs opacity-80">التحويل الجاي{data.next_payout ? ` — ${fmtShortDay(data.next_payout.day)}` : ''}</div>
+                <div className="text-lg font-bold tabular-nums">{data.next_payout ? fmt(data.next_payout.amount) : '—'}</div>
               </div>
             </div>
           </div>
@@ -368,6 +375,52 @@ export default function BostaAccountingPage() {
             <Stat label="المرتجعات كلفتك" value={fmt(returned?.fees ?? 0)} tone="warn" sub={`${fmt(returned?.count ?? 0)} مرتجع`} />
             <Stat label="اتحولك" value={fmt(s.wallet.cashouts)} sub={`${s.wallet.cashout_count} تحويل`} />
           </div>
+
+          {/* The next transfer */}
+          {data.next_payout && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border-2 border-emerald-200 dark:border-emerald-900/60 p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 dark:text-white">التحويل الجاي: {fmtDay(data.next_payout.day)}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    حسب جدول بوسطة: الأربع بيحوّل تحصيل السبت والحد والاتنين، والاتنين بيحوّل تحصيل التلات والأربع والخميس.
+                  </div>
+                </div>
+                <div dir="ltr" className="shrink-0 text-xl sm:text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">{fmt2(data.next_payout.amount)}</div>
+              </div>
+              <div className="mt-3 border-t border-slate-100 dark:border-slate-800 pt-1">
+                {data.next_payout.cycles.map((c) => (
+                  <div key={c.day} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                    <span className="text-slate-700 dark:text-slate-300">
+                      تحصيل {fmtShortDay(c.day)} <span className="text-[11px] text-slate-500">({c.orders} أوردر: {fmt(c.collected)} − رسوم {fmt(c.fees)})</span>
+                    </span>
+                    <span dir="ltr" className="tabular-nums">{fmt2(c.net)}</span>
+                  </div>
+                ))}
+                {data.next_payout.carried !== 0 && (
+                  <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                    <span className="text-slate-700 dark:text-slate-300">{data.next_payout.carried > 0 ? 'فلوس متأخرة من تحويلات قبل كده' : 'متخصم من تحويل قبل كده'}</span>
+                    <span dir="ltr" className="tabular-nums">{fmt2(data.next_payout.carried)}</span>
+                  </div>
+                )}
+                {data.next_payout.compensation > 0 && (
+                  <div className="flex items-center justify-between gap-3 py-1.5 text-sm"><span className="text-slate-700 dark:text-slate-300">+ تعويضات من بوسطة</span><span dir="ltr" className="tabular-nums">{fmt2(data.next_payout.compensation)}</span></div>
+                )}
+                {data.next_payout.packing > 0 && (
+                  <div className="flex items-center justify-between gap-3 py-1.5 text-sm"><span className="text-slate-700 dark:text-slate-300">− أكياس وخامات تغليف</span><span dir="ltr" className="tabular-nums">−{fmt2(data.next_payout.packing)}</span></div>
+                )}
+                <div className="flex items-center justify-between gap-3 py-1.5 text-sm"><span className="text-slate-700 dark:text-slate-300">− رسوم التحويل</span><span dir="ltr" className="tabular-nums">−{fmt2(data.next_payout.transfer_fee)}</span></div>
+              </div>
+              {!data.next_payout.complete && (
+                <div className="mt-2 text-xs text-amber-700 dark:text-amber-400 leading-relaxed">
+                  ⏳ ده لحد دلوقتي. لسه هيزيد عليه تحصيل يوم {fmtShortDay(data.next_payout.cutoff)} لما بوسطة تقفل اليوم الساعة 12 بالليل.
+                </div>
+              )}
+              <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                الحساب ده جرّبته على كل تحويلات بوسطة من أكتوبر وطلع مظبوط بالقرش، ما عدا المرات اللي بوسطة حوّلت فيها أقل من المستحق (بتطلعلك تحت).
+              </div>
+            </div>
+          )}
 
           {/* Alerts */}
           <div className="space-y-2">
@@ -438,6 +491,13 @@ export default function BostaAccountingPage() {
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       <span dir="ltr">{c.code}</span> · رسوم تحويل {fmt(c.transfer_fee)} · فضل في المحفظة {fmt(c.after)}
                       {c.checked_at && <span className="text-emerald-700 dark:text-emerald-400"> · ✓ طابقته {fmtWhen(c.checked_at)}</span>}
+                    </div>
+                    <div className="text-[11px] mt-0.5">
+                      {c.diff === null ? null : Math.abs(c.diff) <= 1
+                        ? <span className="text-emerald-700 dark:text-emerald-400">✓ نفس المستحق حسب جدول بوسطة</span>
+                        : c.diff < 0
+                          ? <span className="text-red-600 dark:text-red-400">⚠️ أقل من المستحق ({fmt2(c.expected)}) بـ {fmt2(-c.diff)}{c.caught_up_on ? ` — اتعوّض ${fmtShortDay(c.caught_up_on)}` : ''}</span>
+                          : <span className="text-amber-700 dark:text-amber-400">أكتر من المستحق ({fmt2(c.expected)}) بـ {fmt2(c.diff)}</span>}
                     </div>
                   </div>
                   <div dir="ltr" className="font-bold tabular-nums text-slate-900 dark:text-white">{fmt2(c.amount)}</div>

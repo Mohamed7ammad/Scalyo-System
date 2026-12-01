@@ -69,9 +69,10 @@ router.get('/', authenticate, requireAdmin, async (req, res) => {
 
     const summary = A.monthSummary({ wallet, rows, orders, from, to: monthEnd, today });
     const checked = new Map(checksQ.rows.map((c) => [c.cashout_code, c]));
-    const cashouts = A.cashoutList(wallet, checked).filter((c) => c.day >= from && c.day <= monthEnd);
+    const due = new Map(A.cashoutsWithExpected(wallet).map((c) => [c.code, c]));
+    const cashouts = A.cashoutList(wallet, checked).filter((c) => c.day >= from && c.day <= monthEnd)
+      .map((c) => ({ ...c, expected: due.get(c.code)?.expected ?? null, diff: due.get(c.code)?.diff ?? null, caught_up_on: due.get(c.code)?.caught_up_on ?? null }));
     const last = wallet[wallet.length - 1] ?? null;
-    const paidToday = wallet.some((t) => Number(t.category) === 2 && A.cairoDay(t.transaction_date) === today);
 
     res.set('Cache-Control', 'no-store');
     res.json({
@@ -79,7 +80,7 @@ router.get('/', authenticate, requireAdmin, async (req, res) => {
       months: monthsQ.rows.map((r) => r.m),
       sync: statusQ.rows[0] ?? null,
       wallet_now: last ? { balance: A.num(last.balance), as_of: last.transaction_date } : null,
-      next_payout: A.nextPayoutDay(today, paidToday),
+      next_payout: A.nextPayout(wallet, today),
       summary: { bosta: summary.bosta, wallet: summary.wallet, ours: summary.ours,
                  fee_extra: { count: extra.count, amount: A.r2(A.num(extra.amount)) } },
       prices: A.priceTable(priceRows),
