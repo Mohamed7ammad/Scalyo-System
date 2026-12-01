@@ -1,0 +1,454 @@
+'use client';
+
+/* «محاسبة بوسطة» — every delivered order vs the money Bosta credited, the wallet's
+   own arithmetic, the bank transfers, and a list of anything odd. Owner only.
+   The data is pulled from Bosta by the server twice a day (03:20 + 12:20 Cairo);
+   opening this page calls Bosta zero times. Backend: routes/bostaAccounting.js. */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  getBostaAccounting, refreshBostaAccounting, reviewBostaAlert, checkBostaCashout,
+  type BostaAccountingResponse, type BostaAlert, type BostaAccountingDay,
+} from '@/lib/api';
+
+const fmt = (n: number | string | null | undefined) => Math.round(Number(n) || 0).toLocaleString('en-US');
+const fmt2 = (n: number | string | null | undefined) =>
+  (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtWhen = (iso: string | null | undefined) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '—' : d.toLocaleString('ar-EG-u-nu-latn', {
+    weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Africa/Cairo',
+  });
+};
+const fmtDay = (day: string | null | undefined) => {
+  if (!day) return '—';
+  const d = new Date(`${day}T12:00:00Z`);
+  return d.toLocaleDateString('ar-EG-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Cairo' });
+};
+const fmtShortDay = (day: string) => {
+  const d = new Date(`${day}T12:00:00Z`);
+  return d.toLocaleDateString('ar-EG-u-nu-latn', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Cairo' });
+};
+const fmtMonth = (m: string) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' });
+
+/* Bosta's English state names → what they mean */
+const STATE_AR: Record<string, string> = {
+  'Delivered': 'اتسلّم',
+  'Exception': 'مشكلة في التسليم',
+  'In transit between Hubs': 'في الطريق بين المخازن',
+  'Received at warehouse': 'في المخزن',
+  'Out for delivery': 'خارج للتسليم',
+  'Returned to business': 'رجع لك',
+  'Returned to origin': 'راجع لك',
+  'Picked up': 'اتاستلم من عندك',
+  'Terminated': 'اتلغى',
+  'Lost': 'ضاع',
+  'Damaged': 'اتكسر',
+};
+const stateAr = (s: unknown) => (typeof s === 'string' && s ? STATE_AR[s] ?? s : null);
+const ROW_KIND_AR: Record<string, string> = { delivered: 'تسليم', returned: 'مرتجع', crp: 'استرجاع من العميل', exchange: 'استبدال' };
+
+type AlertText = { title: string; body: React.ReactNode };
+
+function alertText(a: BostaAlert): AlertText {
+  const d = a.details as Record<string, unknown>;
+  const exp = Number(a.expected ?? 0), act = Number(a.actual ?? 0);
+  switch (a.kind) {
+    case 'fake_delivery':
+      return {
+        title: 'تسليم وهمي: بوسطة رجّعت التسليم',
+        body: <>اتكتب «اتسلّم» يوم {fmtDay(d.delivered_day as string)}، بس حالته عند بوسطة دلوقتي <b>«{stateAr(d.bosta_state) ?? '—'}»</b>
+          {d.returning ? ' وراجع لك' : ''}. فلوسه ({fmt(exp)} ج) ما نزلتش، وعندنا لسه مكتوب «تم التوصيل».
+          {(d.hub || d.courier) ? <> المخزن: <b>{String(d.hub ?? '—')}</b>{d.courier ? <> · المندوب: {String(d.courier)}</> : null}.</> : null}</>,
+      };
+    case 'not_credited':
+      return {
+        title: 'اتسلّم وفلوسه ما نزلتش',
+        body: <>اتسلّم {fmtDay(d.delivered_day as string)} (من {String(d.days)} يوم)، وبوسطة لسه ما حطتش الـ {fmt(exp)} ج في المحفظة.
+          {d.bosta_state ? <> حالته عند بوسطة: «{stateAr(d.bosta_state)}».</> : null}</>,
+      };
+    case 'returned_but_delivered':
+      return {
+        title: 'بوسطة حسبته مرتجع، وعندنا مكتوب «اتسلّم»',
+        body: <>بوسطة خصمت رسوم مرتجع ({fmt2(d.return_fee as number)} ج) يوم {fmtDay(d.bosta_day as string)}، ومحطتش فلوسه. عندنا مكتوب «تم التوصيل» من {fmtDay(d.delivered_day as string)}.</>,
+      };
+    case 'cod_short': {
+      const changes = Array.isArray(d.changes) ? (d.changes as { role?: string }[]) : [];
+      return {
+        title: 'نزل أقل من سعرنا',
+        body: <>بعتنا لبوسطة {fmt(exp)} ج ونزل {fmt(act)} ج (<b className="text-red-600 dark:text-red-400">−{fmt(exp - act)}</b>).{' '}
+          {d.by_business
+            ? 'السعر اتعدّل من حسابك انت على بوسطة (خصم انت اللي عملته).'
+            : changes.length
+              ? `السعر اتعدّل عند بوسطة بواسطة: ${changes.map((c) => c.role ?? '—').join('، ')}.`
+              : 'مش باين في سجل بوسطة مين عدّل السعر — راجعه معاهم.'}</>,
+      };
+    }
+    case 'cod_more':
+      return { title: 'نزل أكتر من سعرنا', body: <>بعتنا {fmt(exp)} ج ونزل {fmt(act)} ج (+{fmt(act - exp)}). غالبًا السعر اتزوّد عند بوسطة.</> };
+    case 'duplicate':
+      return { title: 'متحسب مرتين', body: <>نفس الشحنة ظهرت أكتر من مرة في كشف بوسطة ({Array.isArray(d.days) ? (d.days as string[]).map(fmtShortDay).join(' و ') : ''}).</> };
+    case 'fee_math':
+      return { title: 'غلط في حساب الرسوم', body: <>حسب أسعار بوسطة نفسها المفروض {fmt2(exp)} ج، واتخصم {fmt2(act)} ج ({ROW_KIND_AR[String(d.kind)] ?? String(d.kind)}، {fmtShortDay(String(d.day))}).</> };
+    case 'unmatched':
+      return { title: 'شحنة في كشف بوسطة ملهاش أوردر عندنا', body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} يوم {fmtShortDay(String(d.day))}، رسومها {fmt2(d.fees as number)} ج{act ? ` وفلوسها ${fmt(act)} ج` : ''}. ابحث عنها برقم الشحنة.</> };
+    case 'status_mismatch':
+      return { title: 'بوسطة حوّلت فلوسه، وحالته عندنا مختلفة', body: <>بوسطة حطت {fmt(act)} ج على إنه اتسلّم، وعندنا حالته «{String(d.ours)}».</> };
+    case 'ledger_break':
+      return { title: 'رصيد المحفظة مش راكب', body: <>حركة يوم {fmtShortDay(String(d.day))}: الرصيد قبلها {fmt2(d.before as number)} والمبلغ {fmt2(d.amount as number)}، بس الرصيد بعدها {fmt2(d.after as number)} (فرق {fmt2(d.gap as number)}).</> };
+    case 'cycle_mismatch':
+      return { title: d.line === 'fees' ? 'رسوم يوم في المحفظة مش مساوية أوردراته' : 'تحصيل يوم في المحفظة مش مساوي أوردراته',
+        body: <>يوم {fmtShortDay(String(d.day))}: الأوردرات مجموعها {fmt2(exp)} ج، والمحفظة كاتبة {fmt2(act)} ج.</> };
+    case 'cashout_skipped':
+      return { title: 'مفيش تحويل في يوم تحويل', body: <>{fmtDay(String(d.day))} عدّى من غير تحويل. لو الفلوس اتحولت في التحويل اللي بعده يبقى اتأخرت بس.</> };
+    default:
+      return { title: a.kind, body: null };
+  }
+}
+
+const SEV_STYLE: Record<string, string> = {
+  high: 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/20',
+  medium: 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20',
+  low: 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900',
+};
+const SEV_DOT: Record<string, string> = { high: 'bg-red-500', medium: 'bg-amber-500', low: 'bg-slate-400' };
+
+function AlertCard({ a, onReview }: { a: BostaAlert; onReview: (a: BostaAlert, undo: boolean) => void }) {
+  const t = alertText(a);
+  const done = Boolean(a.resolved_at);
+  const reviewed = Boolean(a.reviewed_at);
+  return (
+    <div className={`rounded-2xl border p-3.5 ${done || reviewed ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 opacity-75' : SEV_STYLE[a.severity]}`}>
+      <div className="flex items-start gap-2.5">
+        <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${done ? 'bg-emerald-500' : SEV_DOT[a.severity]}`} />
+        <div className="min-w-0 flex-1">
+          <div className="font-bold text-sm text-slate-900 dark:text-white">{t.title}</div>
+          <div className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{t.body}</div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+            {a.order_id && <span>أوردر <b dir="ltr">#{a.order_id}</b>{a.product ? ` · ${a.product.slice(0, 40)}` : ''}</span>}
+            {a.tracking && (
+              <a className="underline" dir="ltr" target="_blank" rel="noopener noreferrer"
+                href={`https://bosta.co/tracking-shipments?shipment-number=${encodeURIComponent(a.tracking)}`}>{a.tracking}</a>
+            )}
+            <span>ظهر {fmtWhen(a.first_seen)}</span>
+            {done && <span className="text-emerald-700 dark:text-emerald-400">✓ اتحلّت لوحدها {fmtWhen(a.resolved_at)}</span>}
+            {reviewed && <span>✓ اتراجعت{a.reviewed_by ? ` (${a.reviewed_by})` : ''} {fmtWhen(a.reviewed_at)}</span>}
+          </div>
+          {a.review_note && <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">ملاحظة: {a.review_note}</div>}
+        </div>
+        {!done && (
+          <button type="button" onClick={() => onReview(a, reviewed)}
+            className={`shrink-0 text-xs font-semibold px-2.5 py-1.5 rounded-lg border ${reviewed
+              ? 'border-slate-300 dark:border-slate-700 text-slate-500'
+              : 'border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50'}`}>
+            {reviewed ? 'رجّعها' : 'اتراجعت'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const DAY_STATE: Record<BostaAccountingDay['state'], { label: string; cls: string }> = {
+  ok:      { label: '✓ كله نزل', cls: 'text-emerald-700 dark:text-emerald-400' },
+  waiting: { label: '⏳ لسه هينزل', cls: 'text-slate-500 dark:text-slate-400' },
+  short:   { label: '⚠️ ناقص', cls: 'text-amber-700 dark:text-amber-400' },
+  late:    { label: '🔴 متأخر', cls: 'text-red-600 dark:text-red-400' },
+};
+
+function Stat({ label, value, sub, tone = 'plain' }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: 'plain' | 'good' | 'bad' | 'warn' }) {
+  const toneCls = tone === 'good' ? 'text-emerald-700 dark:text-emerald-400' : tone === 'bad' ? 'text-red-600 dark:text-red-400' : tone === 'warn' ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white';
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 shadow-sm min-w-0">
+      <div className="text-xs text-slate-500 dark:text-slate-400">{label}</div>
+      <div className={`text-lg sm:text-xl font-bold tabular-nums mt-0.5 ${toneCls}`}>{value}</div>
+      {sub && <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{sub}</div>}
+    </div>
+  );
+}
+
+function EqLine({ sign, label, value, strong }: { sign: string; label: string; value: number | null; strong?: boolean }) {
+  return (
+    <div className={`flex items-center justify-between gap-3 py-1.5 ${strong ? 'font-bold text-slate-900 dark:text-white border-t border-slate-200 dark:border-slate-700 mt-1 pt-2' : 'text-slate-700 dark:text-slate-300'}`}>
+      <span className="text-sm"><span className="inline-block w-4 text-center text-slate-400">{sign}</span> {label}</span>
+      <span dir="ltr" className="tabular-nums text-sm">{value === null ? '—' : fmt2(value)}</span>
+    </div>
+  );
+}
+
+export default function BostaAccountingPage() {
+  const [month, setMonth]     = useState<string | undefined>(undefined);
+  const [data, setData]       = useState<BostaAccountingResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError]     = useState('');
+  const [notice, setNotice]   = useState('');
+  const [showAllDays, setShowAllDays] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+
+  const load = useCallback(async (m?: string) => {
+    setLoading(true);
+    try {
+      const { data: d } = await getBostaAccounting(m);
+      setData(d);
+      setError('');
+    } catch (e) {
+      const err = e as { response?: { status?: number; data?: { error?: string } } };
+      setError(err?.response?.status === 403 ? 'الصفحة دي لصاحب الحساب بس' : (err?.response?.data?.error || 'تعذّر تحميل المحاسبة'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(month); }, [load, month]);
+
+  const refresh = async () => {
+    setNotice('');
+    try {
+      const { data: r } = await refreshBostaAccounting();
+      setNotice(r.message);
+      setTimeout(() => load(month), 15_000);
+    } catch (e) {
+      const err = e as { response?: { data?: { error?: string } } };
+      setNotice(err?.response?.data?.error || 'تعذّر بدء السحب');
+    }
+  };
+
+  const onReview = async (a: BostaAlert, undo: boolean) => {
+    let note: string | undefined;
+    if (!undo) {
+      const v = window.prompt('ملاحظة (اختياري) — إيه اللي عرفته؟', '');
+      if (v === null) return;
+      note = v || undefined;
+    }
+    try { await reviewBostaAlert(a.id, undo ? { undo: true } : { note }); await load(month); }
+    catch { setNotice('تعذّر حفظ المراجعة'); }
+  };
+
+  const onCheck = async (code: string, checked: boolean) => {
+    try { await checkBostaCashout(code, checked); await load(month); }
+    catch { setNotice('تعذّر الحفظ'); }
+  };
+
+  const alerts = data?.alerts ?? [];
+  const open = useMemo(() => alerts.filter((a) => !a.resolved_at && !a.reviewed_at), [alerts]);
+  const openHigh = open.filter((a) => a.severity === 'high');
+  const openMain = open.filter((a) => a.severity !== 'low');
+  const openLow = open.filter((a) => a.severity === 'low');
+  const openMoney = openMain.filter((a) => ['fake_delivery', 'not_credited', 'returned_but_delivered', 'cod_short'].includes(a.kind))
+    .reduce((s, a) => s + Math.max(0, Number(a.expected ?? 0) - Number(a.actual ?? 0)), 0);
+  const [showLow, setShowLow] = useState(false);
+  const done = alerts.filter((a) => a.resolved_at || a.reviewed_at);
+  const s = data?.summary;
+  const neverSynced = data && !data.sync?.last_ok_at && !data.wallet_now;
+  const days = data?.days ?? [];
+  const shownDays = showAllDays ? days : days.slice(0, 10);
+  const returned = s?.bosta.kinds.returned;
+  const delivered = s?.bosta.kinds.delivered;
+
+  return (
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-4" dir="rtl">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">محاسبة بوسطة</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+            كل أوردر اتسلّم: فلوسه نزلت كاملة ولا لأ، ورسوم كل شحنة، والتحويلات اللي وصلتك.
+          </p>
+        </div>
+        <button type="button" onClick={refresh} disabled={loading}
+          className="shrink-0 px-3 py-2 rounded-xl text-sm font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50">
+          تحديث من بوسطة
+        </button>
+      </div>
+
+      {data && (
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 -mt-2">
+          آخر سحب من بوسطة: {fmtWhen(data.sync?.last_ok_at)} · بيتسحب لوحده كل يوم الساعة 3:20 الفجر و12:20 الضهر
+        </div>
+      )}
+      {notice && <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/30 px-3 py-2 text-sm text-indigo-800 dark:text-indigo-200">{notice}</div>}
+      {data?.sync?.last_error && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-900 p-3 text-sm text-red-700 dark:text-red-300">
+          آخر محاولة سحب ({fmtWhen(data.sync.last_run_at)}) ما نجحتش: {data.sync.last_error}
+        </div>
+      )}
+      {error && <div className="rounded-2xl border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-900 p-4 text-sm text-red-700 dark:text-red-300">{error}</div>}
+
+      {loading && !data && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 py-16 text-center">
+          <div className="inline-block w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
+        </div>
+      )}
+
+      {neverSynced && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+          لسه ما اتسحبش حاجة من بوسطة. دوس «تحديث من بوسطة»: أول مرة بتاخد دقيقتين، لأنها بتجيب من 25 أكتوبر لحد النهارده.
+        </div>
+      )}
+
+      {data && s && !neverSynced && (
+        <>
+          {/* Months */}
+          {data.months.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {data.months.map((m) => (
+                <button key={m} type="button" onClick={() => setMonth(m)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border ${m === data.month
+                    ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+                  {fmtMonth(m)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Verdict */}
+          <div className={`rounded-2xl p-5 text-white shadow-md bg-gradient-to-br ${openHigh.length ? 'from-red-600 to-red-800' : openMain.length ? 'from-amber-500 to-amber-700' : 'from-emerald-600 to-emerald-800'}`}>
+            <div className="text-lg sm:text-xl font-extrabold">
+              {openMain.length
+                ? `⚠️ ${openMain.length} حاجة محتاجة تبصلها${openMoney ? ` (${fmt(openMoney)} ج)` : ''}`
+                : '✓ مفيش فلوس ناقصة'}
+            </div>
+            <div className="text-sm opacity-90 mt-1 leading-relaxed">
+              {openMain.length
+                ? 'تحت في «محتاج تبصله» كل واحدة بتفاصيلها.'
+                : `كل أوردر اتسلّم في ${fmtMonth(data.month)} فلوسه نزلت بالمبلغ اللي بعتناه، أو لسه في ميعاده.`}
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              <div className="rounded-xl bg-white/10 px-3 py-2">
+                <div className="text-xs opacity-80">رصيدك عند بوسطة دلوقتي</div>
+                <div className="text-lg font-bold tabular-nums">{fmt(data.wallet_now?.balance)}</div>
+              </div>
+              <div className="rounded-xl bg-white/10 px-3 py-2">
+                <div className="text-xs opacity-80">التحويل الجاي</div>
+                <div className="text-sm font-bold mt-0.5">{fmtDay(data.next_payout)}</div>
+              </div>
+            </div>
+          </div>
+
+          {/* The month in numbers */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <Stat label="اتسلّم" value={fmt(s.ours.asked)} sub={`${fmt(s.ours.orders)} أوردر بالسعر اللي بعتناه`} />
+            <Stat label="نزل في المحفظة" value={fmt(s.ours.credited)} tone="good"
+              sub={s.ours.short_amount ? <>أقل من سعرنا بـ {fmt(s.ours.short_amount)} ج</> : 'كل أوردر بمبلغه'} />
+            <Stat label="لسه هينزل" value={fmt(s.ours.waiting_amount + s.ours.late_amount)} tone={s.ours.late ? 'bad' : 'plain'}
+              sub={s.ours.late ? `${s.ours.waiting} في ميعاده + ${s.ours.late} متأخر` : `${s.ours.waiting} أوردر اتسلّموا آخر يومين`} />
+            <Stat label="رسوم بوسطة" value={fmt(s.bosta.fees)} sub={delivered ? `${fmt(delivered.count)} تسليم = ${fmt(delivered.fees)}` : undefined} />
+            <Stat label="المرتجعات كلفتك" value={fmt(returned?.fees ?? 0)} tone="warn" sub={`${fmt(returned?.count ?? 0)} مرتجع`} />
+            <Stat label="اتحولك" value={fmt(s.wallet.cashouts)} sub={`${s.wallet.cashout_count} تحويل`} />
+          </div>
+
+          {/* Alerts */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-slate-900 dark:text-white">محتاج تبصله {openMain.length ? `(${openMain.length})` : ''}</div>
+              {done.length > 0 && (
+                <button type="button" onClick={() => setShowDone((v) => !v)} className="text-xs text-slate-500 underline">
+                  {showDone ? 'اخفي اللي اتحل' : `اللي اتحل أو اتراجع (${done.length})`}
+                </button>
+              )}
+            </div>
+            {openMain.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">مفيش حاجة مفتوحة ✓</p>}
+            {openMain.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
+            {openLow.length > 0 && (
+              <button type="button" onClick={() => setShowLow((v) => !v)}
+                className="w-full text-right rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-600 dark:text-slate-300">
+                {showLow ? '▾' : '◂'} للعلم ({openLow.length}): خصومات عملتها انت، أيام من غير تحويل، شحنات ملهاش أوردر
+              </button>
+            )}
+            {showLow && openLow.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
+            {showDone && done.map((a) => <AlertCard key={a.id} a={a} onReview={onReview} />)}
+          </div>
+
+          {/* Day by day */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+            <div className="font-bold text-slate-900 dark:text-white">يوم بيوم</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+              بيوم التسليم للعميل. فلوس اليوم بتنزل المحفظة تاني يوم غالبًا، لأن بوسطة بتحسبها بيوم ما المندوب يسلّم الفلوس للمخزن.
+            </div>
+            <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+              {shownDays.map((d) => (
+                <div key={d.day} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-800 dark:text-slate-100">{fmtShortDay(d.day)}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">{d.orders} أوردر · المفروض <span className="tabular-nums">{fmt(d.asked)}</span></div>
+                  </div>
+                  <div className="text-left shrink-0">
+                    <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-white">{fmt(d.credited)}</div>
+                    <div className="text-[11px] flex flex-wrap justify-end gap-x-2">
+                      {d.state === 'ok' && <span className={DAY_STATE.ok.cls}>{DAY_STATE.ok.label}</span>}
+                      {d.late > 0 && <span className={DAY_STATE.late.cls}>{DAY_STATE.late.label} ({d.late})</span>}
+                      {d.short > 0 && <span className={DAY_STATE.short.cls}>{DAY_STATE.short.label} {fmt(d.short_amount)}</span>}
+                      {d.waiting > 0 && <span className={DAY_STATE.waiting.cls}>{DAY_STATE.waiting.label} ({d.waiting})</span>}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {days.length > 10 && (
+              <button type="button" onClick={() => setShowAllDays((v) => !v)} className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 underline">
+                {showAllDays ? 'أقل' : `كل الأيام (${days.length})`}
+              </button>
+            )}
+          </div>
+
+          {/* Cashouts */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+            <div className="font-bold text-slate-900 dark:text-white">التحويلات للبنك</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">بوسطة بتحوّل الاتنين والأربع. علّم ✓ على كل تحويل لما تلاقيه في كشف البنك.</div>
+            {data.cashouts.length === 0 && <p className="text-xs text-slate-400 mt-3">مفيش تحويلات في الشهر ده لسه</p>}
+            <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+              {data.cashouts.map((c) => (
+                <label key={c.code} className="py-2.5 flex items-center gap-3 cursor-pointer">
+                  <input type="checkbox" checked={Boolean(c.checked_at)} onChange={(e) => onCheck(c.code, e.target.checked)}
+                    className="w-5 h-5 rounded accent-emerald-600 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm text-slate-800 dark:text-slate-100">{fmtDay(c.day)}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <span dir="ltr">{c.code}</span> · رسوم تحويل {fmt(c.transfer_fee)} · فضل في المحفظة {fmt(c.after)}
+                      {c.checked_at && <span className="text-emerald-700 dark:text-emerald-400"> · ✓ طابقته {fmtWhen(c.checked_at)}</span>}
+                    </div>
+                  </div>
+                  <div dir="ltr" className="font-bold tabular-nums text-slate-900 dark:text-white">{fmt2(c.amount)}</div>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Wallet equation */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-bold text-slate-900 dark:text-white">حساب المحفظة</div>
+              <span className={`text-xs font-bold ${s.wallet.equation_ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                {s.wallet.equation_ok ? '✓ مظبوط للقرش' : '⚠️ مش راكب'}
+              </span>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 mb-2">من أول الشهر لآخره، بأرقام بوسطة نفسها.</div>
+            <EqLine sign="" label="رصيد أول الشهر" value={s.wallet.opening} />
+            <EqLine sign="+" label="اتحصّل (أوردرات + رسوم رفض)" value={s.wallet.cod_in} />
+            <EqLine sign="−" label="رسوم الشحن" value={s.wallet.fees} />
+            {s.wallet.packing > 0 && <EqLine sign="−" label="أكياس وخامات تغليف" value={s.wallet.packing} />}
+            {s.wallet.compensation > 0 && <EqLine sign="+" label="تعويضات من بوسطة" value={s.wallet.compensation} />}
+            <EqLine sign="−" label="رسوم التحويل" value={s.wallet.transfer_fees} />
+            {s.wallet.other !== 0 && <EqLine sign={s.wallet.other > 0 ? '+' : '−'} label="تسويات تانية" value={Math.abs(s.wallet.other)} />}
+            <EqLine sign="−" label="اتحولك" value={s.wallet.cashouts} />
+            <EqLine sign="=" label="الرصيد آخر الشهر" value={s.wallet.closing} strong />
+          </div>
+
+          {/* Fees by kind */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
+            <div className="font-bold text-slate-900 dark:text-white">رسوم بوسطة بالنوع</div>
+            <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+              {Object.entries(s.bosta.kinds).sort((a, b) => b[1].fees - a[1].fees).map(([k, v]) => (
+                <div key={k} className="py-2 flex items-center justify-between gap-3 text-sm">
+                  <span className="text-slate-700 dark:text-slate-300">{ROW_KIND_AR[k] ?? k} <span className="text-xs text-slate-500">({fmt(v.count)} شحنة · متوسط {fmt(v.count ? v.fees / v.count : 0)})</span></span>
+                  <span dir="ltr" className="tabular-nums font-semibold">{fmt(v.fees)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

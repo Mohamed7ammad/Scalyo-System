@@ -14,6 +14,7 @@ const { startEasyOrderRateCron } = require('./cron/easyOrderRate');
 const { startAgentDisciplineCron } = require('./cron/agentDiscipline');
 const { startPostponedCallbacksCron } = require('./cron/postponedCallbacks');
 const { startWhatsappFlowCron } = require('./cron/whatsappFlow');
+const { startBostaAccountingCron } = require('./cron/bostaAccounting');
 const pool                    = require('./config/db');
 const { initTenancy }         = require('./config/initTenancy');
 
@@ -77,6 +78,7 @@ const externalApiRoutes       = require('./routes/externalApi');
 const capitalRoutes           = require('./routes/capital');
 const whatsappRoutes          = require('./routes/whatsapp');
 const whatsappWebhookRoutes   = require('./routes/whatsappWebhook');
+const bostaAccountingRoutes   = require('./routes/bostaAccounting');
 const trackAction             = require('./middleware/trackAction');
 
 const app = express();
@@ -128,6 +130,7 @@ app.use('/api/api-keys',         apiKeysRoutes);        // «مفاتيح API» 
 app.use('/api/v1',               externalApiRoutes);    // READ-ONLY API for other systems (key auth) — docs/external-api.md
 app.use('/api/capital',          capitalRoutes);        // «رأس المال» — money + goods at cost (owner only)
 app.use('/api/whatsapp',         whatsappRoutes);       // «الربط مع واتساب» — Meta keys, test message, message log (owner only)
+app.use('/api/bosta-accounting', bostaAccountingRoutes); // «محاسبة بوسطة» — daily wallet reconciliation + alerts (owner only)
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
@@ -168,6 +171,8 @@ app.listen(PORT, async () => {
     /* WhatsApp order confirmation: sends, 30-min hold release, reminders, watchdog.
        Does nothing while «الربط مع واتساب» → التشغيل is off (the default). */
     startWhatsappFlowCron();
+    /* «محاسبة بوسطة»: 03:20 + 12:20 Cairo, a few GETs to the wallet, never a login. */
+    startBostaAccountingCron();
   } else {
     console.log(`⚠️ [CRON] NODE_ENV="${process.env.NODE_ENV ?? '(unset)'}" (not "production") → ALL cron jobs DISABLED (Sheets sync, Bosta enrich/reconcile, Meta, Taager, staff alerts). This is the safe local-dev default — set NODE_ENV=production ONLY on the server.`);
   }

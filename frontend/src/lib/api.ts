@@ -1736,6 +1736,50 @@ export interface CapitalResponse {
 /** The owner's capital right now: Bosta wallet + treasury + goods at cost. Admin only. */
 export const getCapital = () => api.get<CapitalResponse>('/api/capital');
 
+/* ── «محاسبة بوسطة» — daily Bosta wallet reconciliation (owner only) ─── */
+export type BostaAlertKind =
+  | 'not_credited' | 'fake_delivery' | 'returned_but_delivered' | 'cod_short' | 'cod_more' | 'duplicate'
+  | 'fee_math' | 'unmatched' | 'status_mismatch' | 'ledger_break' | 'cycle_mismatch' | 'cashout_skipped';
+export interface BostaAlert {
+  id: number; kind: BostaAlertKind; severity: 'high' | 'medium' | 'low';
+  order_id: number | null; tracking: string | null; expected: string | number | null; actual: string | number | null;
+  details: Record<string, unknown>; first_seen: string; last_seen: string;
+  resolved_at: string | null; reviewed_at: string | null; reviewed_by: string | null; review_note: string | null;
+  product: string | null; order_status: string | null;
+}
+export interface BostaAccountingDay {
+  day: string; orders: number; asked: number; credited: number; credited_orders: number;
+  waiting: number; waiting_amount: number; late: number; late_amount: number; short: number; short_amount: number;
+  state: 'ok' | 'waiting' | 'short' | 'late';
+}
+export interface BostaCashout {
+  code: string; day: string; amount: number; before: number | null; after: number; transfer_fee: number;
+  checked_at: string | null; checked_by: string | null;
+}
+export interface BostaAccountingResponse {
+  month: string; from: string; to: string; today: string; months: string[];
+  sync: { last_run_at: string | null; last_ok_at: string | null; last_error: string | null; running_since: string | null; last_calls: number | null } | null;
+  wallet_now: { balance: number; as_of: string } | null;
+  next_payout: string | null;
+  summary: {
+    bosta: { collected: number; fees: number; kinds: Record<string, { count: number; fees: number; money: number }> };
+    wallet: { opening: number | null; closing: number | null; cod_in: number; fees: number; cashouts: number; compensation: number;
+              packing: number; transfer_fees: number; other: number; cashout_count: number; equation: number | null; equation_ok: boolean };
+    ours: { orders: number; asked: number; credited: number; waiting: number; waiting_amount: number; late: number; late_amount: number; short_amount: number };
+  };
+  days: BostaAccountingDay[];
+  cashouts: BostaCashout[];
+  alerts: BostaAlert[];
+}
+export const getBostaAccounting = (month?: string) =>
+  api.get<BostaAccountingResponse>('/api/bosta-accounting', { params: month ? { month } : {} });
+export const refreshBostaAccounting = () =>
+  api.post<{ started: boolean; message: string }>('/api/bosta-accounting/refresh');
+export const reviewBostaAlert = (id: number, body: { note?: string; undo?: boolean }) =>
+  api.post<{ ok: true }>(`/api/bosta-accounting/alerts/${id}/review`, body);
+export const checkBostaCashout = (code: string, checked: boolean) =>
+  api.post<{ ok: true }>(`/api/bosta-accounting/cashouts/${encodeURIComponent(code)}/check`, { checked });
+
 /* ── «الربط مع واتساب» — WhatsApp Cloud API connection (owner only) ─── */
 /** What the page may know about the saved keys — never the token or the app secret themselves. */
 export interface WhatsAppSettings {

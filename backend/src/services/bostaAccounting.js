@@ -1,0 +1,369 @@
+'use strict';
+
+/* «محاسبة بوسطة» — the pure part (no DB, no network). Unit-tested in bostaAccounting.test.js.
+
+   Inputs come from three tables the sync fills (services/bostaAccountingSync.js):
+     • wallet  — Bosta's wallet ledger (one line per movement: daily COD, daily fees, cashouts…)
+     • rows    — the per-order rows behind each daily COD line (/wallet/cycles)
+     • checks  — a delivery's live state + COD history, fetched only for suspicious orders
+   …plus our own orders. Out come the alerts, the per-day table and the month summary.
+
+   Wallet categories (Bosta): 0 daily COD in · 1 daily fees · 2 cashout to the bank ·
+   3 compensation (+) · 4 packing material (−) · 18 transfer fee (−) · others: sign read
+   from the ledger itself. Row kinds: type 10 + status 45 delivered, type 10 otherwise
+   returned, 25 customer return pickup, 30 exchange. */
+
+const DELIVERED = 'تم التوصيل';
+const START = '2026-11-01';          // alerts only from here on (October was audited by hand)
+const LATE_DAYS = 2;                 // delivered N days ago and still no money → alert
+const CHECK_MAX_AGE_H = 20;          // re-read a suspicious delivery's state at most ~daily
+
+const SIGN = { 0: 1, 1: -1, 2: -1, 3: 1, 4: -1, 18: -1 };
+
+const num = (x) => {
+  if (x === null || x === undefined || x === '') return 0;
+  if (typeof x === 'number') return Number.isFinite(x) ? x : 0;
+  const v = Number(String(x).replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(v) ? v : 0;
+};
+const r2 = (x) => Math.round(x * 100) / 100;
+
+/** Cairo calendar day (YYYY-MM-DD) of a timestamp. Egypt is UTC+2 (no DST in this data). */
+function cairoDay(ts) {
+  if (!ts) return null;
+  const t = ts instanceof Date ? ts.getTime() : new Date(ts).getTime();
+  if (!Number.isFinite(t)) return null;
+  return new Date(t + 2 * 3.6e6).toISOString().slice(0, 10);
+}
+function daysBetween(a, b) {               // b − a in whole days, both YYYY-MM-DD
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 864e5);
+}
+function addDays(day, n) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+}
+
+function kindOf(row) {
+  const type = Number(row.type), status = Number(row.status);
+  if (type === 10 && status === 45) return 'delivered';
+  if (type === 10) return 'returned';
+  if (type === 25) return 'crp';
+  if (type === 30) return 'exchange';
+  return `t${type}`;
+}
+/** Money Bosta credited for a row: cash at the door + electronic payment + the refused-delivery fee. */
+const rowMoney = (r) => num(r.cash_collected) + num(r.online_amount ?? r.online_payment_amount) + num(r.flex_amount ?? r.flex_ship_amount);
+
+/** What we asked Bosta to collect: the order price minus any deposit already paid. */
+function askedAmount(o) {
+  return Math.max(0, num(o.price) - (o.has_deposit ? num(o.deposit) : 0));
+}
+
+const splitTrk = (s) => String(s ?? '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+
+/** tracking → order (current tracking wins; older resend trackings map to the same order). */
+function indexOrders(orders) {
+  const byTrk = new Map();
+  for (const o of orders) { const t = String(o.trk ?? '').trim(); if (t) byTrk.set(t, o); }
+  for (const o of orders) for (const p of splitTrk(o.prev)) if (!byTrk.has(p)) byTrk.set(p, o);
+  return byTrk;
+}
+function indexRows(rows) {
+  const byTrk = new Map();
+  for (const r of rows) { const t = String(r.tracking).trim(); (byTrk.get(t) ?? byTrk.set(t, []).get(t)).push(r); }
+  return byTrk;
+}
+function orderTrackings(o) { return [String(o.trk ?? '').trim(), ...splitTrk(o.prev)].filter(Boolean); }
+
+/** The delivered rows credited for an order (its tracking or an older resend tracking). */
+function creditedRows(o, rowsByTrk) {
+  const out = [];
+  for (const t of orderTrackings(o)) for (const r of rowsByTrk.get(t) ?? []) if (kindOf(r) === 'delivered') out.push(r);
+  return out;
+}
+
+/** Fee parts × 1.14 VAT — Bosta's own formula; any row that disagrees is a billing error. */
+function feeMathError(r) {
+  const raw = r.raw ?? r;
+  const parts = num(raw.shipping_fees) + num(raw.insurance_fees) + num(raw.opening_package_fees) + num(raw.collection_fees)
+    + num(raw.cod_fees) + num(raw.pos_fees) + num(raw.expedite_fees) + num(raw.testing_package_fees) + num(raw.flex_ship_fees)
+    + num(raw.escrow_fees) + num(raw.fulfillment_fees)
+    - num(raw.bundle_discount) - num(raw.rto_discount) - num(raw.zero_discount_fees) - num(raw.promotion_discount_amount);
+  const total = num(raw.bosta_fees);
+  return Math.abs(r2(parts * 1.14) - total) > 0.06 ? { parts: r2(parts), expected: r2(parts * 1.14), charged: total } : null;
+}
+
+/** Ledger continuity: every line's balance = previous balance ± its amount. Sorted by Bosta id. */
+function ledgerBreaks(wallet) {
+  const w = [...wallet].sort((a, b) => Number(a.bosta_id) - Number(b.bosta_id));
+  const out = [];
+  for (let i = 1; i < w.length; i++) {
+    const prev = num(w[i - 1].balance), cur = num(w[i].balance), amt = num(w[i].amount);
+    const s = SIGN[w[i].category];
+    const ok = s ? Math.abs(prev + s * amt - cur) < 0.05 : (Math.abs(prev + amt - cur) < 0.05 || Math.abs(prev - amt - cur) < 0.05);
+    if (!ok) out.push({ bosta_id: w[i].bosta_id, category: w[i].category, day: cairoDay(w[i].transaction_date), before: prev, amount: amt, after: cur, gap: r2(cur - (prev + (s ?? 1) * amt)) });
+  }
+  return out;
+}
+
+/** Signed effect of each wallet line (+ into the wallet, − out of it). */
+function signedAmounts(wallet) {
+  const w = [...wallet].sort((a, b) => Number(a.bosta_id) - Number(b.bosta_id));
+  return w.map((t, i) => {
+    const s = SIGN[t.category];
+    if (s) return { ...t, signed: s * num(t.amount) };
+    const prev = i > 0 ? num(w[i - 1].balance) : null;
+    const signed = prev !== null && Math.abs(prev - num(t.amount) - num(t.balance)) < 0.05 ? -num(t.amount) : num(t.amount);
+    return { ...t, signed };
+  });
+}
+
+/** Mondays and Wednesdays (Bosta's payout days) between from..to inclusive. */
+function payoutDays(from, to) {
+  const out = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
+    if (wd === 1 || wd === 3) out.push(d);
+  }
+  return out;
+}
+function nextPayoutDay(today, paidToday) {
+  for (let i = 0; i < 8; i++) {
+    const d = addDays(today, i);
+    const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
+    if ((wd === 1 || wd === 3) && !(i === 0 && paidToday)) return d;
+  }
+  return null;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   computeFindings — every alert, plus the deliveries worth a live look at Bosta.
+   orders: { id, trk, prev, status, price, has_deposit, deposit, delivered_at }
+   rows:   cycle rows (tracking, type, status, cash_collected, online_amount, flex_amount,
+           bosta_fees, cycle_id, fees_cycle_id, cycle_date, row_id, raw)
+   wallet: ledger lines (bosta_id, transaction_id, category, amount, balance,
+           transaction_date, rows_synced, rows_expected)
+   pickups: Set of tracking numbers we know as return pickups / exchanges
+   checks: Map tracking → { state_code, state_value, type_code, hub, courier, cod, cod_changes, checked_at }
+   ════════════════════════════════════════════════════════════════════════════ */
+function computeFindings({ orders, rows, wallet, pickups = new Set(), checks = new Map(), today, now = new Date(), start = START }) {
+  const alerts = [];
+  const needLookup = new Set();
+  const rowsByTrk = indexRows(rows);
+  const ordersByTrk = indexOrders(orders);
+  const fresh = (c) => c && (now.getTime() - new Date(c.checked_at).getTime()) < CHECK_MAX_AGE_H * 3.6e6;
+  const add = (a) => alerts.push(a);
+
+  /* 1) every order we delivered: did its money land, and at the right amount? */
+  for (const o of orders) {
+    if (o.status !== DELIVERED || !o.delivered_at) continue;
+    const day = cairoDay(o.delivered_at);
+    if (!day || day < start) continue;
+    const asked = askedAmount(o);
+    const credited = creditedRows(o, rowsByTrk);
+    const trk = String(o.trk ?? '').trim();
+    const chk = checks.get(trk);
+    if (!credited.length) {
+      const returned = orderTrackings(o).flatMap((t) => rowsByTrk.get(t) ?? []).find((r) => kindOf(r) === 'returned');
+      if (returned) {
+        add({ kind: 'returned_but_delivered', severity: 'high', key: `returned_but_delivered:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: 0,
+          details: { delivered_day: day, bosta_day: cairoDay(returned.cycle_date), return_fee: num(returned.bosta_fees) } });
+        continue;
+      }
+      const age = daysBetween(day, today);
+      if (age < LATE_DAYS) continue;                        // normal: money lands 1–2 days later
+      if (!fresh(chk)) needLookup.add(trk);
+      if (chk && Number(chk.state_code) !== 45) {
+        add({ kind: 'fake_delivery', severity: 'high', key: `fake_delivery:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: 0,
+          details: { delivered_day: day, days: age, bosta_state: chk.state_value, bosta_state_code: chk.state_code, returning: Number(chk.type_code) === 20, hub: chk.hub, courier: chk.courier, checked_at: chk.checked_at } });
+      } else {
+        add({ kind: 'not_credited', severity: 'high', key: `not_credited:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: 0,
+          details: { delivered_day: day, days: age, bosta_state: chk?.state_value ?? null, hub: chk?.hub ?? null, checked_at: chk?.checked_at ?? null } });
+      }
+      continue;
+    }
+    const got = r2(credited.reduce((s, r) => s + rowMoney(r), 0));
+    const gap = r2(got - asked);
+    if (gap < -0.5) {
+      if (!chk) needLookup.add(trk);
+      const changes = Array.isArray(chk?.cod_changes) ? chk.cod_changes : [];
+      const byBusiness = changes.length > 0 && changes.every((c) => /BUSINESS/i.test(String(c.role ?? '')));
+      /* a discount made from the owner's own Bosta account is information, not a loss */
+      add({ kind: 'cod_short', severity: byBusiness ? 'low' : 'medium', key: `cod_short:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: got,
+        details: { delivered_day: day, gap, changes, by_business: byBusiness } });
+    } else if (gap > 0.5) {
+      add({ kind: 'cod_more', severity: 'low', key: `cod_more:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: got, details: { delivered_day: day, gap } });
+    }
+    if (credited.length > 1) {
+      add({ kind: 'duplicate', severity: 'high', key: `duplicate_credit:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: got,
+        details: { rows: credited.length, days: credited.map((r) => cairoDay(r.cycle_date)) } });
+    }
+  }
+
+  /* 2) every Bosta row since the start: is it ours, billed right, and does our status agree? */
+  const seen = new Map();
+  for (const r of rows) {
+    const day = cairoDay(r.cycle_date);
+    if (!day || day < start) continue;
+    const k = kindOf(r);
+    const trk = String(r.tracking).trim();
+    const o = ordersByTrk.get(trk);
+    const err = feeMathError(r);
+    if (err) add({ kind: 'fee_math', severity: 'high', key: `fee_math:${r.row_id}`, order_id: o?.id ?? null, tracking: trk, expected: err.expected, actual: err.charged, details: { day, kind: k, parts: err.parts } });
+    if (k !== 'delivered') {                 // delivered duplicates are reported per order above
+      const dk = `${trk}|${k}`;
+      if (seen.has(dk)) add({ kind: 'duplicate', severity: 'high', key: `duplicate_fee:${trk}:${k}`, order_id: o?.id ?? null, tracking: trk, expected: null, actual: num(r.bosta_fees), details: { kind: k, days: [seen.get(dk), day] } });
+      else seen.set(dk, day);
+    }
+    if (!o) {
+      if (!pickups.has(trk)) add({ kind: 'unmatched', severity: 'low', key: `unmatched:${trk}:${k}`, order_id: null, tracking: trk, expected: null, actual: rowMoney(r), details: { day, kind: k, fees: num(r.bosta_fees) } });
+      continue;
+    }
+    if (k === 'delivered' && o.status !== DELIVERED) {
+      add({ kind: 'status_mismatch', severity: 'low', key: `status_mismatch:${o.id}`, order_id: o.id, tracking: trk, expected: null, actual: rowMoney(r), details: { day, bosta: 'delivered', ours: o.status } });
+    }
+  }
+
+  /* 3) the wallet itself: unbroken ledger, daily lines = their orders, payouts on time */
+  const recent = wallet.filter((t) => (cairoDay(t.transaction_date) ?? '') >= addDays(start, -1));
+  for (const b of ledgerBreaks(recent)) {
+    add({ kind: 'ledger_break', severity: 'high', key: `ledger_break:${b.bosta_id}`, order_id: null, tracking: null, expected: r2(b.after - b.gap), actual: b.after, details: b });
+  }
+  const rowsByCycle = new Map(), rowsByFeeCycle = new Map();
+  for (const r of rows) {
+    const c = String(r.cycle_id), f = String(r.fees_cycle_id ?? '');
+    rowsByCycle.set(c, (rowsByCycle.get(c) ?? 0) + rowMoney(r));
+    if (f) rowsByFeeCycle.set(f, (rowsByFeeCycle.get(f) ?? 0) + num(r.bosta_fees));
+  }
+  for (const t of recent) {
+    const day = cairoDay(t.transaction_date);
+    if (day < start) continue;
+    if (Number(t.category) === 0 && t.rows_synced !== null && t.rows_synced !== undefined && Number(t.rows_synced) >= Number(t.rows_expected ?? 0)) {
+      const sum = r2(rowsByCycle.get(String(t.transaction_id)) ?? 0);
+      if (Math.abs(sum - num(t.amount)) > 0.05) add({ kind: 'cycle_mismatch', severity: 'high', key: `cycle_cod:${t.transaction_id}`, order_id: null, tracking: null, expected: sum, actual: num(t.amount), details: { day, line: 'cod' } });
+    }
+    if (Number(t.category) === 1 && rowsByFeeCycle.has(String(t.transaction_id))) {
+      const sum = r2(rowsByFeeCycle.get(String(t.transaction_id)));
+      if (Math.abs(sum - num(t.amount)) > 0.05) add({ kind: 'cycle_mismatch', severity: 'high', key: `cycle_fees:${t.transaction_id}`, order_id: null, tracking: null, expected: sum, actual: num(t.amount), details: { day, line: 'fees' } });
+    }
+  }
+  const paidDays = new Set(wallet.filter((t) => Number(t.category) === 2).map((t) => cairoDay(t.transaction_date)));
+  const firstDay = wallet.reduce((m, t) => { const d = cairoDay(t.transaction_date); return d && d < m ? d : m; }, '9999');
+  const fromDay = firstDay > start ? firstDay : start;          // no ledger yet → nothing to judge
+  for (const d of wallet.length ? payoutDays(fromDay, addDays(today, -1)) : []) {
+    if (!paidDays.has(d)) add({ kind: 'cashout_skipped', severity: 'low', key: `cashout_skipped:${d}`, order_id: null, tracking: null, expected: null, actual: 0, details: { day: d } });
+  }
+
+  return { alerts, needLookup: [...needLookup] };
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   The page: one row per delivery day — what we asked for vs what Bosta credited.
+   ════════════════════════════════════════════════════════════════════════════ */
+function buildDays({ orders, rows, from, to, today }) {
+  const rowsByTrk = indexRows(rows);
+  const days = new Map();
+  for (const o of orders) {
+    if (o.status !== DELIVERED || !o.delivered_at) continue;
+    const day = cairoDay(o.delivered_at);
+    if (!day || day < from || day > to) continue;
+    const d = days.get(day) ?? days.set(day, { day, orders: 0, asked: 0, credited: 0, credited_orders: 0, waiting: 0, waiting_amount: 0, late: 0, late_amount: 0, short: 0, short_amount: 0 }).get(day);
+    const asked = askedAmount(o);
+    d.orders++; d.asked += asked;
+    const cr = creditedRows(o, rowsByTrk);
+    if (cr.length) {
+      const got = cr.reduce((s, r) => s + rowMoney(r), 0);
+      d.credited += got; d.credited_orders++;
+      if (got < asked - 0.5) { d.short++; d.short_amount += asked - got; }
+    } else if (daysBetween(day, today) >= LATE_DAYS) { d.late++; d.late_amount += asked; }
+    else { d.waiting++; d.waiting_amount += asked; }
+  }
+  return [...days.values()].sort((a, b) => (a.day < b.day ? 1 : -1)).map((d) => ({
+    ...d, asked: r2(d.asked), credited: r2(d.credited), waiting_amount: r2(d.waiting_amount), late_amount: r2(d.late_amount), short_amount: r2(d.short_amount),
+    state: d.late ? 'late' : d.short ? 'short' : d.waiting ? 'waiting' : 'ok',
+  }));
+}
+
+/* Month summary: Bosta's side (from its rows + ledger) and ours, plus the wallet equation. */
+function monthSummary({ wallet, rows, orders, from, to, today }) {
+  const inMonth = (ts) => { const d = cairoDay(ts); return d && d >= from && d <= to; };
+  const kinds = {};
+  let collected = 0, fees = 0;
+  for (const r of rows) {
+    if (!inMonth(r.cycle_date)) continue;
+    const k = kindOf(r);
+    const kk = (kinds[k] ??= { count: 0, fees: 0, money: 0 });
+    kk.count++; kk.fees += num(r.bosta_fees); kk.money += rowMoney(r);
+    collected += rowMoney(r); fees += num(r.bosta_fees);
+  }
+  for (const k of Object.keys(kinds)) { kinds[k].fees = r2(kinds[k].fees); kinds[k].money = r2(kinds[k].money); }
+
+  const signed = signedAmounts(wallet);
+  const before = signed.filter((t) => (cairoDay(t.transaction_date) ?? '') < from);
+  const within = signed.filter((t) => inMonth(t.transaction_date));
+  const sumCat = (c) => r2(within.filter((t) => Number(t.category) === c).reduce((s, t) => s + num(t.amount), 0));
+  const known = new Set([0, 1, 2, 3, 4, 18]);
+  const other = r2(within.filter((t) => !known.has(Number(t.category))).reduce((s, t) => s + t.signed, 0));
+  const opening = before.length ? num(before[before.length - 1].balance) : null;
+  const closing = within.length ? num(within[within.length - 1].balance) : opening;
+  const w = { cod_in: sumCat(0), fees: sumCat(1), cashouts: sumCat(2), compensation: sumCat(3), packing: sumCat(4), transfer_fees: sumCat(18), other,
+    cashout_count: within.filter((t) => Number(t.category) === 2).length };
+  const equation = opening === null ? null
+    : r2(opening + w.cod_in - w.fees - w.cashouts + w.compensation - w.packing - w.transfer_fees + other);
+
+  const days = buildDays({ orders, rows, from, to, today });
+  const ours = days.reduce((a, d) => ({
+    orders: a.orders + d.orders, asked: a.asked + d.asked, credited: a.credited + d.credited,
+    waiting: a.waiting + d.waiting, waiting_amount: a.waiting_amount + d.waiting_amount,
+    late: a.late + d.late, late_amount: a.late_amount + d.late_amount, short_amount: a.short_amount + d.short_amount,
+  }), { orders: 0, asked: 0, credited: 0, waiting: 0, waiting_amount: 0, late: 0, late_amount: 0, short_amount: 0 });
+  for (const k of Object.keys(ours)) ours[k] = r2(ours[k]);
+
+  return {
+    bosta: { collected: r2(collected), fees: r2(fees), kinds },
+    wallet: { opening, closing, ...w, equation, equation_ok: equation !== null && closing !== null && Math.abs(equation - closing) < 0.05 },
+    ours,
+    days,
+  };
+}
+
+/* Cashouts (bank transfers), newest first, with the balance before/after and the fee. */
+function cashoutList(wallet, checked = new Map()) {
+  const w = [...wallet].sort((a, b) => Number(a.bosta_id) - Number(b.bosta_id));
+  const out = [];
+  for (let i = 0; i < w.length; i++) {
+    const t = w[i];
+    if (Number(t.category) !== 2) continue;
+    const code = String(t.transaction_id);
+    const fee = w.filter((x) => Number(x.category) === 18 && String(x.cashout_id) === code).reduce((s, x) => s + num(x.amount), 0);
+    const c = checked.get(code);
+    out.push({ code, day: cairoDay(t.transaction_date), amount: num(t.amount), before: i > 0 ? num(w[i - 1].balance) : null, after: num(t.balance),
+      transfer_fee: r2(fee), checked_at: c?.checked_at ?? null, checked_by: c?.checked_by ?? null });
+  }
+  return out.reverse();
+}
+
+/* A delivery doc from api.bosta.co → its live state, hub, courier and every COD change
+   (who made it). Nothing about the customer is kept. */
+function summarizeDelivery(d) {
+  const st = d?.state ?? {};
+  const hub = st.receivedAtWarehouse?.warehouse?.name ?? d?.assignedHub?.name ?? null;
+  const changes = [];
+  for (const e of d?.log ?? []) {
+    const a = e?.actionsList ?? {};
+    const keys = Object.keys(a).filter((k) => /^cod$/i.test(k) || /^cod_/i.test(k));
+    if (!keys.length) continue;
+    const v = a.cod ?? a[keys[0]];
+    changes.push({ time: e.time ?? null, to: typeof v === 'object' ? (v?.after ?? v?.new ?? v?.value ?? JSON.stringify(v).slice(0, 60)) : v,
+      from: typeof v === 'object' ? (v?.before ?? v?.old ?? null) : null, role: e.takenBy?.userRole ?? null });
+  }
+  return { state_code: st.code ?? null, state_value: st.value ?? null, type_code: d?.type?.code ?? null, hub,
+    courier: d?.star?.name ?? null, cod: d?.cod ?? null, cod_changes: changes };
+}
+
+
+module.exports = {
+  START, LATE_DAYS, DELIVERED,
+  num, r2, cairoDay, addDays, daysBetween, kindOf, rowMoney, askedAmount,
+  feeMathError, ledgerBreaks, signedAmounts, payoutDays, nextPayoutDay,
+  computeFindings, buildDays, monthSummary, cashoutList, summarizeDelivery,
+};
