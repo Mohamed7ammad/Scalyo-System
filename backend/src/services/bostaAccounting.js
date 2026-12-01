@@ -185,7 +185,9 @@ function computeFindings({ orders, rows, wallet, pickups = new Set(), checks = n
     const gap = r2(got - asked);
     if (gap < -0.5) {
       if (!chk) needLookup.add(trk);
-      const changes = Array.isArray(chk?.cod_changes) ? chk.cod_changes : [];
+      /* only the cuts matter: not the creation (from null) nor the courier's collection (0 → amount) */
+      const changes = (Array.isArray(chk?.cod_changes) ? chk.cod_changes : [])
+        .filter((c) => c.from !== null && c.from !== undefined && !/collected/i.test(String(c.key ?? '')) && num(c.to) < num(c.from));
       const byBusiness = changes.length > 0 && changes.every((c) => /BUSINESS/i.test(String(c.role ?? '')));
       /* a discount made from the owner's own Bosta account is information, not a loss */
       add({ kind: 'cod_short', severity: byBusiness ? 'low' : 'medium', key: `cod_short:${o.id}`, order_id: o.id, tracking: trk, expected: asked, actual: got,
@@ -353,7 +355,7 @@ function summarizeDelivery(d) {
     const keys = Object.keys(a).filter((k) => /^cod$/i.test(k) || /^cod_/i.test(k));
     if (!keys.length) continue;
     const v = a.cod ?? a[keys[0]];
-    changes.push({ time: e.time ?? null, to: typeof v === 'object' ? (v?.after ?? v?.new ?? v?.value ?? JSON.stringify(v).slice(0, 60)) : v,
+    changes.push({ key: keys.includes('cod') ? 'cod' : keys[0], time: e.time ?? null, to: typeof v === 'object' ? (v?.after ?? v?.new ?? v?.value ?? JSON.stringify(v).slice(0, 60)) : v,
       from: typeof v === 'object' ? (v?.before ?? v?.old ?? null) : null, role: e.takenBy?.userRole ?? null });
   }
   return { state_code: st.code ?? null, state_value: st.value ?? null, type_code: d?.type?.code ?? null, hub,

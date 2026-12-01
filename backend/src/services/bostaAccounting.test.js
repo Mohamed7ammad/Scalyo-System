@@ -31,10 +31,19 @@ test('basics: kinds, asked amount, Cairo day', () => {
 test('every delivered order: credited in full → nothing; short → cod_short with who changed it', () => {
   const orders = [order(1, 'T1', 1689, '2026-11-20'), order(2, 'T2', 3378, '2026-11-20')];
   const rows = [row('T1', 1689, '2026-11-21'), row('T2', 2999, '2026-11-21')];
-  const checks = new Map([['T2', { state_code: 45, checked_at: NOW.toISOString(), cod_changes: [{ to: 2999, role: 'BUSINESS_ADMIN' }] }]]);
+  /* Bosta's real log: creation, the owner's cut, then the courier's collection */
+  const checks = new Map([['T2', { state_code: 45, checked_at: NOW.toISOString(), cod_changes: [
+    { key: 'cod', from: null, to: 3378, role: 'BUSINESS_ADMIN' },
+    { key: 'cod_amount', from: 3378, to: '2999', role: 'BUSINESS_ADMIN' },
+    { key: 'cod_collectedAmount', from: 0, to: 2999, role: 'STAR' }] }]]);
   const f = A.computeFindings({ orders, rows, wallet: [], checks, today: TODAY, now: NOW });
   assert.deepEqual(f.alerts.map((a) => [a.kind, a.order_id, a.expected, a.actual]), [['cod_short', 2, 3378, 2999]]);
   assert.equal(f.alerts[0].details.by_business, true);
+  assert.equal(f.alerts[0].severity, 'low', 'the owner’s own discount is information, not a loss');
+  assert.deepEqual(f.alerts[0].details.changes.map((c) => c.role), ['BUSINESS_ADMIN'], 'only the cut is kept');
+  const byHub = new Map([['T2', { state_code: 45, checked_at: NOW.toISOString(), cod_changes: [{ key: 'cod_amount', from: 3378, to: 2999, role: 'HUB_COORDINATOR' }] }]]);
+  const g = A.computeFindings({ orders, rows, wallet: [], checks: byHub, today: TODAY, now: NOW });
+  assert.equal(g.alerts[0].severity, 'medium', 'a cut by Bosta staff stays a real alert');
   assert.deepEqual(f.needLookup, [], 'a short order with a check needs no new look');
 });
 
@@ -147,6 +156,6 @@ test('a delivery doc keeps state, hub, courier and COD changes — nothing about
     log: [{ time: 't1', actionsList: { cod: 2999 }, takenBy: { userRole: 'BUSINESS_ADMIN' } }, { time: 't2', actionsList: { starNotes: 'x' } }],
   });
   assert.deepEqual(s, { state_code: 47, state_value: 'Exception', type_code: 10, hub: 'Zahraa Nasr City Hub', courier: 'ZNC-Ahmed', cod: 1689,
-    cod_changes: [{ time: 't1', to: 2999, from: null, role: 'BUSINESS_ADMIN' }] });
+    cod_changes: [{ key: 'cod', time: 't1', to: 2999, from: null, role: 'BUSINESS_ADMIN' }] });
   assert.ok(!JSON.stringify(s).includes('+20111') && !JSON.stringify(s).includes('Customer'));
 });
