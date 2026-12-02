@@ -48,4 +48,16 @@ const whatsappNumber = (raw) => whatsappNumbers(raw)[0] || null;
 /** "201001488462" → "01001488462" (how the team reads numbers). */
 const localForm = (n) => (/^201[0125]\d{8}$/.test(String(n || '')) ? `0${String(n).slice(2)}` : String(n || ''));
 
-module.exports = { whatsappNumbers, whatsappNumber, localForm };
+/** A field that is nothing but ONE Egyptian mobile written with the country
+    code (+20 / 0020 / 20 / a bare 2 before the 1 — "201015718100",
+    "21015718100", "+20 101 571 8100") → the local "01015718100", so the same
+    customer matches her other orders. Anything else (local already, two
+    numbers, text, a landline, junk) comes back exactly as it was. */
+function egyptLocal(raw) {
+  if (raw === null || raw === undefined) return raw;
+  const s = toLatinDigits(String(raw)).replace(/[\s\-().+]/g, '');
+  const m = /^(?:00)?20?(1[0125]\d{8})$/.exec(s);
+  return m ? `0${m[1]}` : raw;
+}
+
+module.exports = { whatsappNumbers, whatsappNumber, localForm, egyptLocal };

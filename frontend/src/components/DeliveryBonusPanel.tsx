@@ -48,6 +48,9 @@ function Row({ r }: { r: DeliveryBonusRow }) {
           <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
             <span className="text-slate-400 dark:text-slate-500 font-semibold tabular-nums">#{r.id}</span>{' '}
             <bdi>{r.customer || 'بدون اسم'}</bdi>
+            {r.bonusFlat != null && (
+              <span className="ms-2 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">طلب مفقود</span>
+            )}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
             <span className="font-semibold text-slate-700 dark:text-slate-300">{r.pieces} {r.pieces === 1 ? 'قطعة' : 'قطع'}</span>
@@ -81,7 +84,7 @@ function Row({ r }: { r: DeliveryBonusRow }) {
           {r.bonusAmount != null ? (
             <span className="text-teal-700 dark:text-teal-300">بونص <span dir="ltr">+{money(r.bonusAmount)}</span> ج.م</span>
           ) : r.group === 'pending' ? (
-            <span className="text-sky-700 dark:text-sky-300">بونص لما يتسلم {money(r.bonusPerPiece * r.pieces)} ج.م</span>
+            <span className="text-sky-700 dark:text-sky-300">بونص لما يتسلم {money(r.bonusFlat ?? r.bonusPerPiece * r.pieces)} ج.م</span>
           ) : (
             <span className="text-slate-400 dark:text-slate-500">مفيش بونص</span>
           )}
@@ -131,6 +134,7 @@ export default function DeliveryBonusPanel({
             <p className="text-xs text-gray-500 dark:text-slate-400 mt-1 leading-relaxed max-w-xl">
               التأكيد {money(data.confirmRate)} ج.م × عدد القطع، ولما الأوردر يتسلم {money(data.perPiece)} ج.م × عدد القطع زيادة.
               الحسبة على الأوردرات اللي اتأكدت من وقت التفعيل بس.
+              {data.lostBonus ? ` الطلب المفقود: لما يتسلم ${money(data.lostBonus)} ج.م على الأوردر كله (بدل القطع).` : ''}
             </p>
           )}
         </div>

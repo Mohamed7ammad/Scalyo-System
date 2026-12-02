@@ -1250,6 +1250,7 @@ export interface DeliveryBonusRow {
   pieces:        number;          // pieces the bonus counts (order quantity)
   confirmPieces: number | null;   // pieces counted at confirmation
   bonusPerPiece: number;
+  bonusFlat:     number | null;   // lost order: flat bonus for the whole order
   confirmAmount: number;          // what she got on confirmation
   bonusAmount:   number | null;   // the delivery bonus (null until delivered)
   confirmedAt:   string;
@@ -1262,6 +1263,7 @@ export interface DeliveryBonusResponse {
   since:       string | null;
   confirmRate: number;
   perPiece:    number;
+  lostBonus?:  number;
   summary: {
     orders: number; delivered: number; returned: number; pending: number; cancelled: number;
     confirmEarned: number; bonusEarned: number; bonusPossible: number;

@@ -16,9 +16,19 @@
    a manual change) pays it exactly once (partial unique index) to the agent
    who confirmed it, and takes it back if the order leaves «تم التوصيل».
    Switching the plan OFF stops it for new confirmations only: an order already
-   confirmed under the plan still pays its bonus when it is delivered.         */
+   confirmed under the plan still pays its bonus when it is delivered.
+
+   Lost orders («طلبات مفقودة», owner 2026-12-03): any agent who confirms one
+   — on the plan or not — earns her normal confirmation pay, and when it is
+   delivered a flat LOST_DELIVERY_BONUS for the whole order (not per piece),
+   INSTEAD of the per-piece bonus. The confirmation row carries it as
+   bonus_flat (bonus_per_piece = 0, so the list/delete logic still sees a deal
+   row). Only lost orders confirmed from go-live on; nothing backfilled.      */
 
 const pool = require('../config/db');
+
+/* Flat delivery bonus per lost order, whatever its pieces. */
+const LOST_DELIVERY_BONUS = 20;
 
 const DELIVERED = 'تم التوصيل';
 const RETURNED = ['جاري الإعادة', 'تم الإرجاع'];
@@ -44,6 +54,7 @@ const DDL = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS delivery_bonus_since TIMESTAMPTZ`,
   `ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS pieces INTEGER`,
   `ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS bonus_per_piece NUMERIC(10,2)`,
+  `ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS bonus_flat NUMERIC(10,2)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS treasury_comm_del_uidx
      ON treasury_transactions (order_id) WHERE source = 'comm_delivered'`,
   /* The agent's list: only plan confirmations, so it stays tiny. */
@@ -60,21 +71,28 @@ const DDL = [
      changed BOOLEAN := false;
    BEGIN
      IF btrim(COALESCE(NEW."Status", '')) = '${DELIVERED}' THEN
-       SELECT agent_email, bonus_per_piece, pieces INTO c
+       SELECT agent_email, bonus_per_piece, bonus_flat, pieces INTO c
          FROM treasury_transactions
         WHERE order_id = NEW.id AND source = 'comm_confirmed'
-          AND bonus_per_piece > 0 AND agent_email IS NOT NULL
+          AND (bonus_per_piece > 0 OR bonus_flat > 0) AND agent_email IS NOT NULL
         LIMIT 1;
        IF FOUND THEN
          pcs := GREATEST(1, COALESCE(NEW.quantity, c.pieces, 1));
          INSERT INTO treasury_transactions
            (order_id, amount, type, source, description, transaction_date,
-            business_id, agent_email, pieces, bonus_per_piece)
+            business_id, agent_email, pieces, bonus_per_piece, bonus_flat)
          VALUES
-           (NEW.id, c.bonus_per_piece * pcs, 'expense', 'comm_delivered',
-            'بونص تسليم — ' || split_part(c.agent_email, '@', 1) || ' — طلب #' || NEW.id
-              || ' (' || pcs || ' قطعة × ' || trim_scale(c.bonus_per_piece) || ')',
-            CURRENT_DATE, NEW.business_id, c.agent_email, pcs, c.bonus_per_piece)
+           (NEW.id,
+            CASE WHEN c.bonus_flat > 0 THEN c.bonus_flat ELSE c.bonus_per_piece * pcs END,
+            'expense', 'comm_delivered',
+            CASE WHEN c.bonus_flat > 0
+              THEN 'بونص تسليم طلب مفقود — ' || split_part(c.agent_email, '@', 1) || ' — طلب #' || NEW.id
+                   || ' (' || trim_scale(c.bonus_flat) || ')'
+              ELSE 'بونص تسليم — ' || split_part(c.agent_email, '@', 1) || ' — طلب #' || NEW.id
+                   || ' (' || pcs || ' قطعة × ' || trim_scale(c.bonus_per_piece) || ')'
+            END,
+            CURRENT_DATE, NEW.business_id, c.agent_email, pcs,
+            COALESCE(c.bonus_per_piece, 0), c.bonus_flat)
          ON CONFLICT (order_id) WHERE source = 'comm_delivered' DO NOTHING;
          changed := FOUND;
        END IF;
@@ -160,7 +178,7 @@ async function listFor({ email, businessId, start = null, end = null }) {
     `SELECT o.id, o."FullName" AS customer, o."Phone" AS phone, o."ProductName" AS product,
             btrim(o."Status") AS status, o."BostaTrackingCode" AS tracking,
             o.delivered_at, c.created_at AS confirmed_at,
-            c.pieces, c.bonus_per_piece, c.amount AS confirm_amount,
+            c.pieces, c.bonus_per_piece, c.bonus_flat, c.amount AS confirm_amount,
             GREATEST(1, COALESCE(o.quantity, c.pieces, 1)) AS qty,
             d.amount AS bonus_amount, d.created_at AS bonus_at
        FROM treasury_transactions c
@@ -185,12 +203,14 @@ async function listFor({ email, businessId, start = null, end = null }) {
     summary[group] += 1;
     summary.confirmEarned += confirmAmount;
     if (bonusAmount != null) summary.bonusEarned += bonusAmount;
-    if (group === 'pending') summary.bonusPossible += (Number(r.bonus_per_piece) || 0) * (Number(r.qty) || 1);
+    const flat = Number(r.bonus_flat) || 0;
+    if (group === 'pending') summary.bonusPossible += flat > 0 ? flat : (Number(r.bonus_per_piece) || 0) * (Number(r.qty) || 1);
     return {
       id: r.id, customer: r.customer, phone: r.phone, product: r.product, status: r.status,
       group, tracking: r.tracking, pieces: Number(r.qty) || 1,
       confirmPieces: r.pieces == null ? null : Number(r.pieces),
       bonusPerPiece: Number(r.bonus_per_piece) || 0,
+      bonusFlat: flat > 0 ? flat : null,
       confirmAmount, bonusAmount, confirmedAt: r.confirmed_at, deliveredAt: r.delivered_at,
     };
   });
@@ -202,6 +222,7 @@ async function listFor({ email, businessId, start = null, end = null }) {
     since: user.delivery_bonus_since,
     confirmRate: Number(user.comm_confirmed) || 0,
     perPiece: Number(user.comm_delivered) || 0,
+    lostBonus: LOST_DELIVERY_BONUS,
     summary,
     rows: list,
   };
@@ -210,4 +231,4 @@ async function listFor({ email, businessId, start = null, end = null }) {
 /* Test seam: a harness that built the schema on temp tables itself. */
 function _markSchemaReadyForTests() { ready = Promise.resolve(); }
 
-module.exports = { ensureSchema, setPlan, listFor, pieces, groupOf, fmt, DELIVERED, DDL, _markSchemaReadyForTests };
+module.exports = { LOST_DELIVERY_BONUS, ensureSchema, setPlan, listFor, pieces, groupOf, fmt, DELIVERED, DDL, _markSchemaReadyForTests };

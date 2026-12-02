@@ -5,7 +5,7 @@
 
 const test   = require('node:test');
 const assert = require('node:assert/strict');
-const { whatsappNumbers, whatsappNumber, localForm } = require('./phone');
+const { whatsappNumbers, whatsappNumber, localForm, egyptLocal } = require('./phone');
 
 const N = '201001488462';
 
@@ -49,4 +49,15 @@ test('localForm shows the number the way the team reads it', () => {
   assert.equal(localForm(N), '01001488462');
   assert.equal(localForm('966501234567'), '966501234567');
   assert.equal(localForm(null), '');
+});
+
+test('egyptLocal drops the country code from a lone mobile, touches nothing else', () => {
+  for (const raw of ['201015718100', '21015718100', '+20 101 571 8100', '00201015718100', '٢٠١٠١٥٧١٨١٠٠']) {
+    assert.equal(egyptLocal(raw), '01015718100', raw);
+  }
+  for (const raw of ['01015718100', '201015718100 / 01222207002', '0225551234', '2023334444',
+    '2010157181001', '966501234567', 'عميل', '']) {
+    assert.equal(egyptLocal(raw), raw, raw);
+  }
+  assert.equal(egyptLocal(null), null);
 });

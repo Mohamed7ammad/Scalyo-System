@@ -520,14 +520,31 @@ async function applyUpdate({ businessId, orderId, current, updates, expectedStat
         if (rate <= 0) return null;   // agent has no commission for this status
 
         const onPlan = commInfo.source === 'comm_confirmed' && uRows[0].plan_since != null;
+        /* A lost order pays every agent a flat bonus on delivery instead of the
+           per-piece one (deliveryBonus.LOST_DELIVERY_BONUS); confirmation pay is
+           unchanged (plan: rate × pieces, otherwise rate). */
+        const lost = commInfo.source === 'comm_confirmed' && updatedOrder.is_lost_order === true;
         const pcs = onPlan ? deliveryBonus.pieces(updatedOrder.quantity) : 1;
         const commDesc =
           `عمولة ${commInfo.label} — ${assignedTo.split('@')[0]} — طلب #${id}` +
           (onPlan ? ` (${pcs} قطعة × ${deliveryBonus.fmt(rate)})` : '') +
+          (lost ? ' — طلب مفقود' : '') +
           (updatedOrder.ProductName ? ` | ${updatedOrder.ProductName}` : '');
 
         /* source literal is hardcoded (not user input) — safe to interpolate
            into the ON CONFLICT WHERE clause (cannot use a bind parameter there) */
+        if (lost) {
+          return pool.query(
+            `INSERT INTO treasury_transactions
+               (order_id, amount, type, source, description, transaction_date, business_id, agent_email,
+                pieces, bonus_per_piece, bonus_flat)
+             VALUES ($1, $2, 'expense', $3, $4, CURRENT_DATE, $5, $6, $7, 0, $8)
+             ON CONFLICT (order_id) WHERE source = '${commInfo.source}'
+             DO NOTHING`,
+            [id, (rate * pcs).toFixed(2), commInfo.source, commDesc, businessId, assignedTo,
+             pcs, deliveryBonus.LOST_DELIVERY_BONUS.toFixed(2)]
+          );
+        }
         if (onPlan) {
           return pool.query(
             `INSERT INTO treasury_transactions

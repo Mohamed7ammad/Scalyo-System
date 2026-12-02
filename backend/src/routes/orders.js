@@ -17,6 +17,7 @@ const { syncEarnedCommission, recordAssignmentLog } = orderStatus;
 const closed = require('../services/closedStatuses');
 const CLOSED_SQL = closed.sqlList(closed.CLOSED_STATUSES);
 const WA_HOLD_STATUS = require('../services/whatsapp/flow').HOLD_STATUS;
+const { egyptLocal } = require('../utils/phone');
 const waFlows = require('../services/whatsapp/flowStore');
 waFlows.ordersColumnsExist().catch(() => {});   // one read at boot: may the list name the WhatsApp columns?
 
@@ -1056,7 +1057,9 @@ router.post('/bulk', authenticate, async (req, res) => {
     const candidates = [];
     for (const o of rawList) {
       if (!o || typeof o !== 'object') { invalidCount++; continue; }
-      const PhoneRaw = pick(o, 'Phone', 'phone', 'phone_number', 'mobile');
+      /* "201015718100" / "+20…" → "01015718100": the same customer must match
+         her other orders (repeat-customer counts, the 3-day dedup below). */
+      const PhoneRaw = egyptLocal(pick(o, 'Phone', 'phone', 'phone_number', 'mobile'));
       const phoneKey = normPhone(PhoneRaw);
       if (!phoneKey) { invalidCount++; continue; }   // no phone → cannot dedup/contact
       const FullName = pick(o, 'FullName', 'name', 'full_name', 'customer_name') || 'عميل جديد';
