@@ -224,14 +224,26 @@ const MIN_ADDRESS_CHARS = 10;
    number (building / street / plus code) → thin. A phone number is not a number here. */
 const MIN_ADDRESS_WORDS = 3;
 const ADDRESS_FILLER = new Set(['محافظه', 'محافظة', 'مركز', 'مدينه', 'مصر', 'جمهوريه', 'العربيه']);
+/* A number used to make any address "enough" — then «1st Floor 6» (Giza, #22565,
+   2026-12-03) was tap-confirmed: a floor and a flat, no street, no area. Words that
+   only say WHERE INSIDE the building (floor, flat, building, «رقم») and plain numbers
+   don't locate the door; with a number, 2 real words are needed, without one 3.
+   An ordinal counts as a floor only right after «دور» / floor, so «التجمع الخامس»,
+   «الحي السادس», «العاشر من رمضان» keep their words. */
+const INSIDE_WORDS = new Set(['دور', 'الدور', 'شقه', 'الشقه', 'عماره', 'العماره', 'رقم', 'ارضي', 'الارضي',
+  'floor', 'flat', 'apartment', 'apt', 'building', 'bldg', 'ground', 'no', 'st', 'nd', 'rd', 'th']);
+const FLOOR_WORDS = new Set(['دور', 'الدور', 'floor']);
 function thinAddress(order) {
   const addr = bt(order?.Address);
   if (!bt(order?.City) || addr.length < MIN_ADDRESS_CHARS) return true;
   const noPhone = latinDigits(addr).replace(/\d[\d\s-]{7,}\d/g, ' ');
-  if (/\d/.test(noPhone)) return false;
+  const hasNumber = /\d/.test(noPhone);
   const gov = new Set(normText(order.City).split(' '));
-  const words = normText(noPhone).split(' ').filter((w) => w && !gov.has(w) && !ADDRESS_FILLER.has(w));
-  return words.length < MIN_ADDRESS_WORDS;
+  const tokens = normText(noPhone.replace(/(\d)(\p{L})/gu, '$1 $2').replace(/(\p{L})(\d)/gu, '$1 $2')).split(' ');
+  const words = tokens.filter((w, i) => w
+    && !/^\d+(st|nd|rd|th)?$/.test(w) && !gov.has(w) && !ADDRESS_FILLER.has(w) && !INSIDE_WORDS.has(w)
+    && !(i > 0 && FLOOR_WORDS.has(tokens[i - 1])));
+  return words.length < (hasNumber ? 2 : MIN_ADDRESS_WORDS);
 }
 function confirmBlocker({ order, flow, otherOrders = 0 }) {
   if (order.is_lost_order === true) return 'lost';

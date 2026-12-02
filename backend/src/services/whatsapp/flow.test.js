@@ -240,11 +240,16 @@ test('what stops «تأكيد» from confirming by itself: an earlier request, a
   assert.equal(flow.confirmBlocker({ order: { ...ok, Address: null }, flow: null }), 'address');
   /* only the governorate + a town: long enough, still no door (2026-11-30, #21812) */
   for (const [City, Address] of [['بني سويف', 'بنى سويف ببا'], ['اسيوط', 'اسيوط منقباد'], ['الدقهلية', 'الدقهلية مركز اجا'],
-    ['الجيزة', 'اخر فيصل الجيزه'], ['المنيا', '01210831774'], ['الدقهلية', 'شارع الثورة'], ['المنوفية', 'اسطنها. مركز. الباجور. المنوفيه']]) {
+    ['الجيزة', 'اخر فيصل الجيزه'], ['المنيا', '01210831774'], ['الدقهلية', 'شارع الثورة'], ['المنوفية', 'اسطنها. مركز. الباجور. المنوفيه'],
+    /* a number no longer makes it enough: floor / flat / building only (2026-12-03, #22565) */
+    ['الجيزة', '1st Floor 6'], ['القاهرة', 'بلوك ١٠٧ عماره ٢٦ شقه ١٢ الدور الثالث'], ['القاهرة', 'Street 28, building 214, Apartment 11'],
+    ['السويس', 'السويس السلام ١'], ['القاهرة', 'مدينة نصر عمارة 5 الدور 3']]) {
     assert.equal(flow.confirmBlocker({ order: { ...ok, City, Address }, flow: null }), 'address', Address);
   }
   for (const [City, Address] of [['الجيزة', 'الهرم - شارع ترسا 82'], ['القاهرة', 'مدينة نصر عباس العقاد بجوار جنينة مول'],
-    ['بني سويف', 'ببا شارع المحطة بجوار مسجد النور'], ['اسوان', '١السيل الشبراوي'], ['الإسكندرية', 'سيدي بشر قبلي ش خالد بن الوليد']]) {
+    ['بني سويف', 'ببا شارع المحطة بجوار مسجد النور'], ['اسوان', '١السيل الشبراوي'], ['الإسكندرية', 'سيدي بشر قبلي ش خالد بن الوليد'],
+    ['الجيزة', '12 شارع المساحة الدور الثالث'], ['القاهرة', 'مافيدا التجمع الخامس'], ['الجيزة', 'الحي السادس اكتوبر'],
+    ['الشرقية', 'العاشر من رمضان المجاورة 12'], ['الاسكندرية', 'برج العرب الجديده مركز'], ['القاهرة', 'مدينة نصر شارع مكرم عبيد عمارة 5 الدور 3']]) {
     assert.equal(flow.confirmBlocker({ order: { ...ok, City, Address }, flow: null }), null, Address);
   }
   assert.deepEqual(flow.decideTap({ action: 'confirm', order: ok, flow: { tag: 'support' } }), { type: 'agent_needed', tag: 'reconfirm', release: true, reply: 'deposit' });
