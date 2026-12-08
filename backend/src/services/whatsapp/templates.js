@@ -49,6 +49,27 @@ const TEMPLATES = [
     example: ['منى عادل', 'داش كام', '1,210'],
     buttons: ['تأكيد الطلب', 'إلغاء الطلب'],
   },
+  {
+    /* Owner, 2026-12-09: ask the customer whose parcel came back what happened,
+       and let them take the SAME order again. Must stay UTILITY (his rule): it
+       names one specific order and its failed delivery, and offers nothing — no
+       discount, no other product, no "order again". The reason list that
+       follows «مش محتاج الطلب» is a free reply inside the 24 hours the tap
+       opens (services/whatsapp/returns.js), not part of this template. */
+    key:   'returned',
+    name:  'order_returned_v1',
+    title: 'رسالة الشحنة اللي رجعت',
+    when:  'بتتبعت للعميل أول ما شحنته ترجع من غير ما يستلمها',
+    group: 'returns',
+    /* {{1}} name · {{2}} product */
+    body: (brand) => [
+      'أهلًا {{1}}،',
+      `شحنة طلبك ({{2}}) من ${brand} رجعت لنا ومتسلّمتش.`,
+      'عشان نعرف نتصرف في الطلب ده، قولّنا إيه اللي حصل:',
+    ].join('\n'),
+    example: ['منى عادل', 'داش كام'],
+    buttons: ['عايز أستلم الطلب', 'المندوب ماوصلنيش', 'مش محتاج الطلب'],
+  },
 ];
 
 const cleanBrand = (brand) => String(brand || '').replace(/[\r\n\t{}]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -77,7 +98,7 @@ function build(brand) {
     const problems = validate(body, t);
     if (problems.length) throw new Error(`template ${t.name}: ${problems.join('; ')}`);
     return { key: t.key, name: t.name, title: t.title, when: t.when, language: LANGUAGE, category: 'UTILITY',
-      body, example: [...t.example], buttons: [...t.buttons] };
+      group: t.group || 'confirm', body, example: [...t.example], buttons: [...t.buttons] };
   });
 }
 

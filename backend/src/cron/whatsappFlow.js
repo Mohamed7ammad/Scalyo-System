@@ -6,6 +6,7 @@
 
 const cron   = require('node-cron');
 const engine = require('../services/whatsapp/engine');
+const returns = require('../services/whatsapp/returns');
 
 function startWhatsappFlowCron() {
   /* tables at boot, not during the first order */
@@ -20,6 +21,13 @@ function startWhatsappFlowCron() {
       }
     } catch (e) {
       console.warn('[whatsapp flow] tick failed:', e.message);
+    }
+    /* the returned-parcel message (services/whatsapp/returns.js) — off until the owner switches it on */
+    try {
+      const r = await returns.tick();
+      if (r && !r.skipped && (r.sent || r.queued)) console.log(`[whatsapp returns] tick: queued ${r.queued}, sent ${r.sent}`);
+    } catch (e) {
+      console.warn('[whatsapp returns] tick failed:', e.message);
     }
   }, { timezone: 'Africa/Cairo' });
   /* voice notes / pictures customers sent before their files were being kept (idempotent) */

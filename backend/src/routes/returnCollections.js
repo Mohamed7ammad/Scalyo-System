@@ -27,6 +27,7 @@ const authenticate = require('../middleware/auth');
 const { requireAdmin, requireAdminOrPermission } = require('../middleware/roleGuard');
 const { hasRole } = require('../utils/roles');
 const { fetchReturningParcels } = require('./bosta');
+const { RESENDABLE_ORDER_STATUSES, resendOrder } = require('../services/orderResend');
 
 const router = express.Router();
 
@@ -525,9 +526,9 @@ router.post('/:id/pay', authenticate, allowReturns, requireWrite, async (req, re
    cleared: otherwise Bosta webhooks for that OLD parcel would overwrite the new
    status, and shipping skips orders that already carry a tracking code.
    ════════════════════════════════════════════════════════════════════════════ */
-/* Order states a resend may start from. 'تم الشحن' is included because Bosta can
-   list a parcel as returning before our own status catches up. */
-const RESENDABLE_ORDER_STATUSES = ['جاري الإعادة', 'تم الإرجاع', 'تم الشحن'];
+/* The statuses a resend may start from (RESENDABLE_ORDER_STATUSES) and the
+   UPDATE itself live in services/orderResend.js — shared with the customer's
+   own «عايز أستلم الطلب» on WhatsApp. */
 const RESEND_NOTE_PREFIX = '[ملاحظة المرتجعات]:';
 
 router.post('/:id/resend', authenticate, allowReturns, requireWrite, async (req, res) => {
@@ -590,27 +591,8 @@ router.post('/:id/resend', authenticate, allowReturns, requireWrite, async (req,
     const note     = rawNotes.trim();
     const noteLine = note ? `${RESEND_NOTE_PREFIX} ${note.replace(/\s*\n+\s*/g, ' — ')}` : '';
 
-    const updOrder = await client.query(
-      `UPDATE orders
-          SET "Status"                 = 'جديد',
-              is_resend                = TRUE,
-              resend_at                = NOW(),
-              resend_note              = NULLIF($1, ''),
-              resend_previous_tracking = COALESCE("BostaTrackingCode", resend_previous_tracking),
-              "BostaTrackingCode"      = NULL,
-              shipped_at               = NULL,
-              delivered_at             = NULL,
-              bosta_action_required    = FALSE,
-              is_bosta_delayed         = FALSE,
-              "Note" = CASE
-                         WHEN $2 = ''                          THEN "Note"
-                         WHEN COALESCE(btrim("Note"), '') = '' THEN $2
-                         ELSE "Note" || ' | ' || $2
-                       END
-        WHERE id = $3 AND business_id = $4
-        RETURNING id, "Status", "AssignedTo", is_resend`,
-      [note, noteLine, order.id, businessId]
-    );
+    /* the same UPDATE the customer's WhatsApp «عايز أستلم الطلب» uses */
+    const updatedOrder = await resendOrder(client, { businessId, orderId: order.id, note, noteLine });
 
     const updRc = await client.query(
       `UPDATE return_collections
@@ -627,7 +609,7 @@ router.post('/:id/resend', authenticate, allowReturns, requireWrite, async (req,
     console.log(`[return-collections resend] rc ${id} → order ${order.id} back to 'جديد' for ${order.AssignedTo || '(unassigned)'} (was "${order.status}")`);
     res.json({
       record:     updRc.rows[0],
-      order:      updOrder.rows[0],
+      order:      updatedOrder,
       /* No confirmation agent on the order (e.g. their account was deleted) — an
          admin must assign it, or it sits unseen in the queue. */
       unassigned: !order.AssignedTo,

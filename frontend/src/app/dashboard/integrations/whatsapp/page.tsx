@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import WhatsAppQuickReplies from '@/components/WhatsAppQuickReplies';
+import WhatsAppReturnsCard from '@/components/WhatsAppReturnsCard';
 import {
   getWhatsAppSettings,
   saveWhatsAppSettings,
@@ -1071,7 +1072,7 @@ export default function WhatsAppPage() {
       {/* 4 — message templates */}
       <div className={card}>
         <div className="flex items-center justify-between gap-3">
-          <StepTitle n={4} title="قوالب الرسايل" done={!!tpl?.templates.length && tpl.templates.every((t) => t.meta?.status === 'APPROVED')} />
+          <StepTitle n={4} title="قوالب الرسايل" done={!!tpl?.templates.length && tpl.templates.filter((t) => (t.group ?? 'confirm') === 'confirm').every((t) => t.meta?.status === 'APPROVED')} />
           <button type="button" onClick={loadTemplates}
             className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700
               text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">
@@ -1234,6 +1235,9 @@ export default function WhatsAppPage() {
 
       {/* 7 — the ready replies the agents pick from in the chat */}
       {s.configured && <WhatsAppQuickReplies showToast={showToast} />}
+
+      {/* 8 — the message to customers whose parcel came back */}
+      {s.configured && <WhatsAppReturnsCard showToast={showToast} />}
 
       {/* Log */}
       <div className={card}>

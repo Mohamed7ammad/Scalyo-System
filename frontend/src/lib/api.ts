@@ -2040,6 +2040,30 @@ export const getWhatsAppRecontact = (range?: { from: string; to: string; status?
 export const sendWhatsAppRecontact = (data: { from: string; to: string; count: number; status?: WhatsAppRecontactKind; send_now?: boolean }) =>
   api.post<WhatsAppRecontactQueued>('/api/whatsapp/recontact', data);
 
+/** The returned-parcel message (backend services/whatsapp/returns.js). */
+export type WhatsAppReturnsMode = 'off' | 'test' | 'on';
+export interface WhatsAppReturnsRow {
+  id: number; order_id: number; is_test: boolean; state: string; skip_reason: string | null; sent_at: string | null;
+  answer: string | null; reason: string | null; reason_text: string | null; resent: boolean;
+  name: string | null; product: string | null; order_status: string | null;
+}
+export interface WhatsAppReturnsReport {
+  mode: WhatsAppReturnsMode;
+  since: string | null;
+  counts: { found: number; sent: number; waiting: number; failed: number; answered: number; resent: number; courier: number; not_needed: number; wrote: number };
+  skipped: { key: string; n: number }[];
+  reasons: { key: string; n: number }[];
+  resend_outcome: { status: string; n: number }[];
+  recent: WhatsAppReturnsRow[];
+  labels: { reasons: Record<string, string>; answers: Record<string, string>; skips: Record<string, string> };
+  template?: { status: string | null; category: string | null; rejected_reason: string | null } | null;
+  template_problem?: string | null;
+  test_phones?: string[];
+}
+export const getWhatsAppReturns  = () => api.get<WhatsAppReturnsReport>('/api/whatsapp/returns');
+export const saveWhatsAppReturns = (mode: WhatsAppReturnsMode) => api.put<WhatsAppReturnsReport>('/api/whatsapp/returns', { mode });
+export const testWhatsAppReturns = () => api.post<WhatsAppReturnsReport>('/api/whatsapp/returns/test', {});
+
 /** One of our message templates + what Meta says about it (null = not submitted yet). */
 export interface WhatsAppTemplate {
   key:      string;
@@ -2052,6 +2076,7 @@ export interface WhatsAppTemplate {
   preview:  string;      // the body with example values filled in
   example:  string[];
   buttons:  string[];
+  group?:   'confirm' | 'returns';   // which switch uses it
   meta:     { status: string | null; category: string | null; rejected_reason: string | null } | null;
 }
 export interface WhatsAppTemplatesResponse { error: string | null; templates: WhatsAppTemplate[] }

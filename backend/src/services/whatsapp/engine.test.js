@@ -108,6 +108,7 @@ function world({ mode = 'on', testPhones = [], quality = 'GREEN', split = false,
   };
   engine._setDepsForTests({
     media: () => media,
+    returns: () => ({ handleInbound: async () => null }),   // returned-parcel conversations: returns.test.js
     flows: () => flows, cloud: () => cloud, store: () => store, orderStatus: () => orderStatus,
     assign: async (orderId) => { const o = w.orders.get(orderId); o.AssignedTo = 'agent@test'; w.assigned.push(orderId); return o; },
     brandOf: async () => 'Product Pulse', now: () => w.now,

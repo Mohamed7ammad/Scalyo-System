@@ -2012,6 +2012,12 @@ const WA_TAGS: Record<string, { label: string; hint: string; tone: string; when:
     tone: 'bg-emerald-600 text-white',
     when: (st) => st === 'تم الرفض' || st === 'مؤجل' || st.startsWith('ملغي'),
   },
+  resend_wa: {
+    label: 'رجعت وطلبها تاني على واتساب',
+    hint: 'الشحنة رجعت، والعميل داس «عايز أستلم الطلب» على واتساب — كلميه أكدي العنوان والميعاد',
+    tone: 'bg-emerald-600 text-white',
+    when: (st) => WA_OPEN.includes(st) || st === 'معلق حتي الدفع',
+  },
   cancel_after_confirm: {
     label: 'داس «إلغاء» بعد التأكيد',
     hint: 'العميل داس «إلغاء الطلب» على واتساب بعد ما الأوردر اتأكد — راجعيه قبل الشحن',

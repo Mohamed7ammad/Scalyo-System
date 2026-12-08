@@ -46,6 +46,7 @@ let deps = {
   store:       () => require('./db'),
   flows:       () => require('./flowStore'),
   media:       () => require('./mediaStore'),
+  returns:     () => require('./returns'),
   cloud:       () => require('./cloudApi'),
   orderStatus: () => require('../orderStatus'),
   assign:      (orderId, businessId) => require('../../routes/webhooks').autoAssignOrder(orderId, businessId),
@@ -585,6 +586,10 @@ async function handleText(f, ev) {
 /** A message from a customer that Meta delivered (already stored by the webhook). Never throws. */
 async function handleInbound(businessId, ev) {
   try {
+    /* a returned parcel's conversation (services/whatsapp/returns.js) answers first;
+       null = not about it → the confirmation flow below, exactly as before */
+    const returned = await deps.returns().handleInbound(businessId, ev);
+    if (returned) return returned;
     const flows = deps.flows();
     const parsed = ev.kind === 'button' ? flow.parsePayload(ev.payload) : null;
     if (parsed) {

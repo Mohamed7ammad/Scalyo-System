@@ -19,6 +19,7 @@ const recontact        = require('../services/whatsapp/recontact');
 const trial            = require('../services/whatsapp/trial');
 const media            = require('../services/whatsapp/mediaStore');
 const chat             = require('../services/whatsapp/chat');
+const returns          = require('../services/whatsapp/returns');
 const { hasAnyRole }   = require('../utils/roles');
 const { whatsappNumbers } = require('../utils/phone');
 const pool             = require('../config/db');
@@ -296,7 +297,8 @@ router.put('/auto', authenticate, requireAdmin, async (req, res) => {
       const settings = await store.getSettings(businessId);
       const list = await templateList(businessId, settings);
       if (list.error) return res.status(400).json({ error: list.error });
-      const pending = list.templates.filter((t) => t.meta?.status !== 'APPROVED');
+      /* only the confirmation flow's own two — the returns message has its own switch */
+      const pending = list.templates.filter((t) => t.group === 'confirm' && t.meta?.status !== 'APPROVED');
       if (pending.length) {
         return res.status(400).json({ error: `ميتا لسه موافقتش على: ${pending.map((t) => t.title).join('، ')} — استنى الموافقة الأول` });
       }
@@ -472,6 +474,66 @@ router.post('/recontact', authenticate, requireAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json({ ...r, results: await flows.recontactResults(businessId) });
   } catch (err) { fail(res, err, 'تعذّر تجهيز الدفعة'); }
+});
+
+/* ── the returned-parcel message (services/whatsapp/returns.js) ──────────────
+   GET = the switch + what came of it. PUT = off | test | on — only once Meta
+   approved the template AS UTILITY (owner's rule: never at the marketing price).
+   POST /returns/test = the real message about a real returned order, to one of
+   the test numbers; the order itself is never touched. */
+async function returnsTemplate(businessId) {
+  const settings = await store.getSettings(businessId);
+  const list = await templateList(businessId, settings);
+  if (list.error) return { error: list.error, t: null };
+  return { error: null, t: list.templates.find((x) => x.name === returns.TEMPLATE_NAME) || null };
+}
+function templateProblem({ error, t }) {
+  if (error) return error;
+  if (!t?.meta) return 'ابعت «رسالة الشحنة اللي رجعت» لميتا للمراجعة الأول (خطوة 4)';
+  if (t.meta.status !== 'APPROVED') return 'ميتا لسه موافقتش على «رسالة الشحنة اللي رجعت»';
+  if (t.meta.category !== 'UTILITY') return 'ميتا صنّفت «رسالة الشحنة اللي رجعت» تسويق مش خدمة — مش هنشغلها بسعر التسويق';
+  return null;
+}
+
+router.get('/returns', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const businessId = req.user.business_id;
+    const [rep, tpl, auto] = [await returns.report(businessId), await returnsTemplate(businessId), await flows.getAuto(businessId)];
+    res.set('Cache-Control', 'no-store');
+    res.json({ ...rep, template: tpl.t?.meta || null, template_problem: templateProblem(tpl), test_phones: auto.test_phones });
+  } catch (err) { fail(res, err, 'تعذّر تحميل رسالة المرتجعات'); }
+});
+
+router.put('/returns', authenticate, requireAdmin, async (req, res) => {
+  const businessId = req.user.business_id;
+  try {
+    const mode = String(req.body?.mode || '');
+    if (!returns.MODES.includes(mode)) return res.status(400).json({ error: 'وضع التشغيل مش معروف' });
+    if (mode !== 'off') {
+      const problem = templateProblem(await returnsTemplate(businessId));
+      if (problem) return res.status(400).json({ error: problem });
+      const auto = await flows.getAuto(businessId);
+      if (mode === 'test' && !auto.test_phones.length) return res.status(400).json({ error: 'اكتب رقم تجربة في خطوة 5 الأول' });
+    }
+    await returns.setMode(businessId, mode, actor(req.user));
+    res.set('Cache-Control', 'no-store');
+    res.json(await returns.report(businessId));
+  } catch (err) { fail(res, err, 'تعذّر حفظ تشغيل رسالة المرتجعات'); }
+});
+
+router.post('/returns/test', authenticate, requireAdmin, async (req, res) => {
+  const businessId = req.user.business_id;
+  try {
+    const problem = templateProblem(await returnsTemplate(businessId));
+    if (problem) return res.status(400).json({ error: problem });
+    const auto = await flows.getAuto(businessId);
+    const phone = whatsappNumber(req.body?.phone) || auto.test_phones[0];
+    if (!phone || !auto.test_phones.includes(phone)) return res.status(400).json({ error: 'التجربة بتروح لأرقام التجربة اللي في خطوة 5 بس' });
+    const r = await returns.sendTest(businessId, phone);
+    console.log(`[whatsapp] returns test message (order #${r.order_id}) sent to a test number by ${actor(req.user)}`);
+    res.set('Cache-Control', 'no-store');
+    res.json(await returns.report(businessId));
+  } catch (err) { fail(res, err, 'تعذّر إرسال رسالة التجربة'); }
 });
 
 module.exports = router;

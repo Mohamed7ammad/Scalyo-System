@@ -173,6 +173,19 @@ async function sendText(settings, { to, body }) {
   return { message_id: data?.messages?.[0]?.id ?? null };
 }
 
+/** Reply buttons or a list — like text, only within 24 h of the customer's last message.
+    `interactive` is Meta's object as-is ({ type: 'button' | 'list', body, action, … }). */
+async function sendInteractive(settings, { to, interactive }) {
+  const data = await graph(settings, 'POST', `${encodeURIComponent(settings.phone_number_id)}/messages`, {
+    messaging_product: 'whatsapp',
+    recipient_type:    'individual',
+    to:                withPlus(to),
+    type:              'interactive',
+    interactive,
+  });
+  return { message_id: data?.messages?.[0]?.id ?? null };
+}
+
 /* Meta only delivers a WhatsApp account's real events (delivery reports, customer
    messages) to apps that account is SUBSCRIBED to — the dashboard's webhook
    fields alone are not enough. These two read and create that link. */
@@ -212,4 +225,4 @@ async function subscribeApp(settings) {
 }
 
 module.exports = { GRAPH, VERSION, GraphError, friendlyMessage, toGraphError, checkPhoneNumber, messagingLimit, fetchMedia, sendTemplate,
-  listSubscribedApps, subscribeApp, ownApp, listTemplates, createTemplate, friendlyForCode, sendText, _setFetchForTests };
+  listSubscribedApps, subscribeApp, ownApp, listTemplates, createTemplate, friendlyForCode, sendText, sendInteractive, _setFetchForTests };
