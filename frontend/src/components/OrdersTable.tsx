@@ -223,17 +223,31 @@ const REJECTION_REASONS = [
   'طلب مكرر',
   'اشترى من منافس',
   'السعر غالي',
-  'عايز كارت ميموري معاها',
   'المواصفات مش مناسبة له',
   'مسافر / ظروف ومش هيقدر يستلم',
   'مش معاه فلوس دلوقتي / هيطلب بعدين',
-  'عايز فني يركّب',
   'عايز يدفع فيزا / تقسيط',
   'مش واثق في المنتج أو الشركة',
   'عميل مش جاد / قليل الأدب',
   'رقم غير صحيح/لا يرد',
   'تأخير في الرد',
 ];
+
+/* Reasons that only make sense for ONE product (owner, 2026-12-08: «الميموري
+   والحاجات دي خاصة بالداش كام بس»). Matched on the order's product name; they
+   show right after «المواصفات مش مناسبة له» for that product only. */
+const PRODUCT_REJECTION_REASONS: { match: string; reasons: string[] }[] = [
+  { match: 'داش كام', reasons: ['عايز كارت ميموري معاها', 'عايز فني يركّب'] },
+];
+const rejectionReasonsFor = (productName?: string | null): string[] => {
+  const name = (productName ?? '').trim();
+  const extra = PRODUCT_REJECTION_REASONS
+    .filter((p) => name.includes(p.match))
+    .flatMap((p) => p.reasons);
+  if (!extra.length) return REJECTION_REASONS;
+  const at = REJECTION_REASONS.indexOf('المواصفات مش مناسبة له') + 1;
+  return [...REJECTION_REASONS.slice(0, at), ...extra, ...REJECTION_REASONS.slice(at)];
+};
 
 /* «سبب آخر» — the last choice: the agent types the reason herself. The
    statistics group these under 'سبب آخر'; her words go to «الملاحظة» (never
@@ -1353,7 +1367,12 @@ function OrdersTable({
                     focus:ring-2 focus:ring-red-400"
                 >
                   <option value="">— اختاري سبب الرفض —</option>
-                  {REJECTION_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                  {/* the order's saved reason stays visible even if this
+                      product's list doesn't carry it (old text, product changed) */}
+                  {[...new Set([
+                    ...rejectionReasonsFor(editForm.ProductName),
+                    ...(editForm.rejectionReason && editForm.rejectionReason !== OTHER_REASON ? [editForm.rejectionReason] : []),
+                  ])].map((r) => <option key={r} value={r}>{r}</option>)}
                   <option value={OTHER_REASON}>سبب آخر (اكتب السبب بنفسك)</option>
                 </select>
                 {editForm.rejectionReason === OTHER_REASON && (
@@ -1570,7 +1589,7 @@ function OrdersTable({
               focus:ring-2 focus:ring-red-400"
           >
             <option value="">— اختر سبب الرفض —</option>
-            {REJECTION_REASONS.map((r) => (
+            {rejectionReasonsFor(orders.find((o) => o.id === pendingRejection.id)?.ProductName).map((r) => (
               <option key={r} value={r}>{r}</option>
             ))}
             <option value={OTHER_REASON}>سبب آخر (اكتب السبب بنفسك)</option>
