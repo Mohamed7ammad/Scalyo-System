@@ -2013,7 +2013,7 @@ const WA_TAGS: Record<string, { label: string; hint: string; tone: string; when:
     when: (st) => st === 'تم الرفض' || st === 'مؤجل' || st.startsWith('ملغي'),
   },
   resend_wa: {
-    label: 'رجعت وطلبها تاني على واتساب',
+    label: 'مرتجع وطلبها تاني على واتساب',
     hint: 'الشحنة رجعت، والعميل داس «عايز أستلم الطلب» على واتساب — كلميه أكدي العنوان والميعاد',
     tone: 'bg-emerald-600 text-white',
     when: (st) => WA_OPEN.includes(st) || st === 'معلق حتي الدفع',
