@@ -1952,8 +1952,9 @@ router.get('/dashboard', authenticate, async (req, res) => {
     WHERE "Status" = 'تم الرفض'${ordFilter} AND ${CR}
     GROUP BY COALESCE(NULLIF(TRIM("rejectionReason"),''), 'غير محدد')
     ORDER BY count DESC
-    LIMIT 10
-  `;
+    LIMIT 30
+  `;   /* 30, not 10: the picker has 17 reasons (2026-12-08), and the card's
+          «إجمالي المرفوضات» is the sum of these rows */
 
   /* ── 7. Daily operating expenses (OPEX) from the treasury ledger ─────────────
      The «ربح الطلبات» costs that live OUTSIDE the ad-spend `expenses` table:

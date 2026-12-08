@@ -211,12 +211,28 @@ const isClosedStatus = (s?: string | null) => {
 
 const DELIVERY_RATE_OPTIONS = ['بدون', 'جديد', 'ضعيف', 'متوسط', 'ممتاز'];
 
+/* Built 2026-12-08 from what agents actually typed under «سبب آخر» in Nov 2026
+   (272 orders) — the common ones are real choices now, so the statistics can
+   count them. The old five keep their exact text so past months still group
+   with the new ones. A reason is REQUIRED: «رفض بدون سبب» is gone (266 Nov
+   rejections had none). */
 const REJECTION_REASONS = [
   'العميل غير رأيه',
-  'السعر غالي',
+  'رفض يدفع العربون',
+  'مطلبش / اتطلب بالغلط',
+  'طلب مكرر',
   'اشترى من منافس',
-  'تأخير في الرد',
+  'السعر غالي',
+  'عايز كارت ميموري معاها',
+  'المواصفات مش مناسبة له',
+  'مسافر / ظروف ومش هيقدر يستلم',
+  'مش معاه فلوس دلوقتي / هيطلب بعدين',
+  'عايز فني يركّب',
+  'عايز يدفع فيزا / تقسيط',
+  'مش واثق في المنتج أو الشركة',
+  'عميل مش جاد / قليل الأدب',
   'رقم غير صحيح/لا يرد',
+  'تأخير في الرد',
 ];
 
 /* «سبب آخر» — the last choice: the agent types the reason herself. The
@@ -1336,7 +1352,7 @@ function OrdersTable({
                     text-red-800 dark:text-red-300
                     focus:ring-2 focus:ring-red-400"
                 >
-                  <option value="">— اختر سبب الرفض (اختياري) —</option>
+                  <option value="">— اختاري سبب الرفض —</option>
                   {REJECTION_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
                   <option value={OTHER_REASON}>سبب آخر (اكتب السبب بنفسك)</option>
                 </select>
@@ -1498,6 +1514,10 @@ function OrdersTable({
             <button
               onClick={saveEditModal}
               disabled={savingId !== null
+                /* rejecting here needs a reason (an order already rejected
+                   without one can still be edited for other fields) */
+                || (editForm.Status === 'تم الرفض' && !editForm.rejectionReason
+                    && normStatus(editModal.Status) !== 'تم الرفض')
                 /* switching to «سبب آخر» needs the reason typed */
                 || (editForm.Status === 'تم الرفض' && editForm.rejectionReason === OTHER_REASON
                     && editModal.rejectionReason !== OTHER_REASON && !editOtherText.trim())}
@@ -1584,7 +1604,7 @@ function OrdersTable({
           <div className="flex gap-3">
             <button
               onClick={async () => {
-                if (!pendingRejection) return;
+                if (!pendingRejection || !pendingRejection.reason) return;
                 const isOther = pendingRejection.reason === OTHER_REASON;
                 if (isOther && !pendingRejection.otherText.trim()) return;
                 const current = orders.find((o) => o.id === pendingRejection.id);
@@ -1597,13 +1617,13 @@ function OrdersTable({
                 setSavingId(null);
                 setPendingRejection(null);
               }}
-              disabled={savingId !== null
+              disabled={savingId !== null || !pendingRejection.reason
                 || (pendingRejection.reason === OTHER_REASON && !pendingRejection.otherText.trim())}
               className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl
                 text-sm font-semibold transition disabled:opacity-50"
             >
               {!pendingRejection.reason
-                ? 'رفض بدون سبب'
+                ? 'اختاري السبب الأول'
                 : pendingRejection.reason === OTHER_REASON && !pendingRejection.otherText.trim()
                   ? 'اكتب السبب الأول'
                   : 'تأكيد الرفض'}
