@@ -211,26 +211,20 @@ const isClosedStatus = (s?: string | null) => {
 
 const DELIVERY_RATE_OPTIONS = ['بدون', 'جديد', 'ضعيف', 'متوسط', 'ممتاز'];
 
-/* Built 2026-12-08 from what agents actually typed under «سبب آخر» in Nov 2026
-   (272 orders) — the common ones are real choices now, so the statistics can
-   count them. The old five keep their exact text so past months still group
-   with the new ones. A reason is REQUIRED: «رفض بدون سبب» is gone (266 Nov
-   rejections had none). */
+/* Owner-approved 2026-12-08: 8 reasons, built from what agents actually typed
+   under «سبب آخر» in Nov 2026 (272 orders) — short enough to pick with the
+   customer on the line. A reason is REQUIRED: «رفض بدون سبب» is gone (266 Nov
+   rejections had none). Past orders keep their old wording (e.g. «السعر غالي»
+   and «اشترى من منافس», now one «السعر / لقى أرخص»). */
 const REJECTION_REASONS = [
   'العميل غير رأيه',
   'رفض يدفع العربون',
-  'مطلبش / اتطلب بالغلط',
   'طلب مكرر',
-  'اشترى من منافس',
-  'السعر غالي',
-  'المواصفات مش مناسبة له',
-  'مسافر / ظروف ومش هيقدر يستلم',
-  'مش معاه فلوس دلوقتي / هيطلب بعدين',
-  'عايز يدفع فيزا / تقسيط',
-  'مش واثق في المنتج أو الشركة',
-  'عميل مش جاد / قليل الأدب',
-  'رقم غير صحيح/لا يرد',
-  'تأخير في الرد',
+  'مطلبش / اتطلب بالغلط',
+  'السعر / لقى أرخص',
+  'المنتج مش مناسب له',
+  'مش هيقدر يستلم دلوقتي',
+  'رقم غلط / مش جاد',
 ];
 
 /* Owner rule (2026-12-08): ONE list for every product — nothing product-
