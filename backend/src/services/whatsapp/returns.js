@@ -620,8 +620,8 @@ async function setMode(businessId, mode, actor) {
   const before = await getMode(businessId);
   const { rowCount } = await deps.db().query(
     `UPDATE whatsapp_settings
-        SET returns_mode = $2,
-            returns_since = CASE WHEN $2 <> 'off' AND returns_mode = 'off' THEN NOW() ELSE returns_since END
+        SET returns_mode = $2::text,
+            returns_since = CASE WHEN $2::text <> 'off' AND returns_mode = 'off' THEN NOW() ELSE returns_since END
       WHERE business_id = $1 AND phone_number_id IS NOT NULL AND access_token IS NOT NULL`, [businessId, mode]);
   if (!rowCount) throw badRequest('احفظ مفاتيح ميتا الأول');
   let baseline = null;
