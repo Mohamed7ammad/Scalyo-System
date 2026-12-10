@@ -117,20 +117,16 @@ function signedAmounts(wallet) {
   });
 }
 
-/** Mondays and Wednesdays (Bosta's payout days) between from..to inclusive. */
+/** Bosta's payout days (see PAYOUT_SCHEDULES below) between from..to inclusive. */
 function payoutDays(from, to) {
   const out = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) {
-    const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
-    if (wd === 1 || wd === 3) out.push(d);
-  }
+  for (let d = from; d <= to; d = addDays(d, 1)) if (payoutCutoff(d)) out.push(d);
   return out;
 }
 function nextPayoutDay(today, paidToday) {
   for (let i = 0; i < 8; i++) {
     const d = addDays(today, i);
-    const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
-    if ((wd === 1 || wd === 3) && !(i === 0 && paidToday)) return d;
+    if (payoutCutoff(d) && !(i === 0 && paidToday)) return d;
   }
   return null;
 }
@@ -246,20 +242,48 @@ function priceTable(rows) {
 
 
 /* ════════════════════════════════════════════════════════════════════════════
-   Payouts — Bosta's own schedule (its «الدورة المالية» screen):
-     Wednesday pays what was collected Sat + Sun + Mon  → cutoff = Monday
-     Monday    pays what was collected Tue + Wed + Thu (+ Fri) → cutoff = Friday
+   Payouts — Bosta's own schedule (its cashout guide in the dashboard).
+   Until Wed 9 Dec 2026 — twice a week (codes MONCOD / WEDCOD):
+     Wednesday pays Sat + Sun + Mon           → cutoff = Monday   (day − 2)
+     Monday    pays Tue + Wed + Thu (+ Fri)   → cutoff = Friday   (day − 3)
+   From Thu 10 Dec 2026 — three times a week (SUNCOD / TUECOD / THUCOD):
+     Tuesday   pays Sat + Sun                 → cutoff = Sunday   (day − 2)
+     Thursday  pays Mon + Tue                 → cutoff = Tuesday  (day − 2)
+     Sunday    pays Wed + Thu (+ Fri)         → cutoff = Friday   (day − 2)
    So a payout = the wallet balance at the end of its cutoff day, minus that
-   payout's 25 EGP transfer fee. Everything posted after the cutoff (later days,
-   packing bought after it) waits for the next payout. Checked on every transfer
-   since Oct 26 2026: exact to the piastre, except 11 + 18 Nov when Bosta paid
-   less and caught up on 23 Nov.
+   payout's transfer fee (25 EGP before, 15 EGP since THUCOD10DEC26). Everything
+   posted after the cutoff (later days, packing bought after it) waits for the
+   next payout. Checked on every transfer since Oct 26 2026: exact to the
+   piastre, except 11 + 18 Nov when Bosta paid less and caught up on 23 Nov; the
+   first new-schedule transfer (Thu 10 Dec, 138,697.60 = Tue 8 Dec − packing − 15)
+   is exact too. A transfer on any other weekday has no expected amount (no alert).
    ════════════════════════════════════════════════════════════════════════════ */
-const TRANSFER_FEE = 25;
+const TRANSFER_FEE = 15;                           // fallback when the ledger has no fee line yet
+const PAYOUT_SCHEDULES = [                         // weekday (0 = Sunday) → days back to the cutoff
+  { from: '0000-00-00', cutoff: { 3: 2, 1: 3 } },
+  { from: '2026-12-10', cutoff: { 0: 2, 2: 2, 4: 2 } },
+];
 function weekday(day) { return new Date(`${day}T12:00:00Z`).getUTCDay(); }
 function payoutCutoff(day) {
-  const w = weekday(day);
-  return w === 3 ? addDays(day, -2) : w === 1 ? addDays(day, -3) : null;
+  if (!day) return null;
+  const sched = PAYOUT_SCHEDULES.filter((x) => x.from <= day).pop();
+  const back = sched.cutoff[weekday(day)];
+  return back ? addDays(day, -back) : null;
+}
+/** The fee Bosta took on its latest transfer (it changes: 25 → 15 on 10 Dec 2026). */
+function transferFee(wallet) {
+  const fees = wallet.filter((t) => Number(t.category) === 18).sort((a, b) => Number(a.bosta_id) - Number(b.bosta_id));
+  return fees.length ? num(fees[fees.length - 1].amount) : TRANSFER_FEE;
+}
+
+/** Money that came in / went out after a cutoff and so waits for a later payout.
+    Other transfers and their fees never count: they already left the wallet
+    (on the 10 Dec switch, Wednesday's transfer landed after Thursday's cutoff). */
+function postedAfter(lines, cut, code = null) {
+  return lines.filter((t) => (cairoDay(t.transaction_date) ?? '') > cut
+      && Number(t.category) !== 2 && Number(t.category) !== 18
+      && !(code && Number(t.category) === 10 && String(t.transaction_id) === code))
+    .reduce((sum, t) => sum + t.signed, 0);
 }
 
 /** Every past cashout with what was due by Bosta's own schedule. */
@@ -272,10 +296,7 @@ function cashoutsWithExpected(wallet) {
     const day = cairoDay(o.transaction_date), cut = payoutCutoff(day);
     if (!cut) { out.push({ code: String(o.transaction_id), day, amount: num(o.amount), expected: null, diff: null }); continue; }
     const code = String(o.transaction_id);
-    const later = w.slice(0, i).filter((t) => (cairoDay(t.transaction_date) ?? '') > cut
-      && !(Number(t.category) === 18 && String(t.cashout_id) === code)
-      && !(Number(t.category) === 10 && String(t.transaction_id) === code));
-    const expected = r2(num(w[i - 1].balance) - later.reduce((sum, t) => sum + t.signed, 0));
+    const expected = r2(num(w[i - 1].balance) - postedAfter(w.slice(0, i), cut, code));
     out.push({ code, day, amount: num(o.amount), expected, diff: r2(num(o.amount) - expected) });
   }
   for (let i = 0; i < out.length; i++) {           // money held back, then paid in full by a later transfer?
@@ -298,7 +319,7 @@ function nextPayout(wallet, today) {
   const cutoff = payoutCutoff(day);
   const upTo = w.filter((t) => (cairoDay(t.transaction_date) ?? '') <= cutoff);
   if (!upTo.length) return null;
-  const balance = num(upTo[upTo.length - 1].balance);
+  const balance = r2(num(w[w.length - 1].balance) - postedAfter(w, cutoff));
   const last = paid.filter((c) => c.day <= today && payoutCutoff(c.day)).pop();
   const prevCut = last ? payoutCutoff(last.day) : null;
   const inWindow = upTo.filter((t) => !prevCut || (cairoDay(t.transaction_date) ?? '') > prevCut);
@@ -313,13 +334,14 @@ function nextPayout(wallet, today) {
   }
   const sumCat = (c) => r2(inWindow.filter((t) => Number(t.category) === c).reduce((s, t) => s + num(t.amount), 0));
   const cycles = [...days.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
-  const amount = r2(balance - TRANSFER_FEE);
+  const fee = transferFee(wallet);
+  const amount = r2(balance - fee);
   const packing = sumCat(4), compensation = sumCat(3);
   const fromCycles = r2(cycles.reduce((s, c) => s + c.net, 0) - packing + compensation);
   return {
     day, cutoff, amount,
     complete: today > cutoff,                      // the cutoff day's collections are posted at 23:59 that day
-    cycles, packing, compensation, transfer_fee: TRANSFER_FEE,
+    cycles, packing, compensation, transfer_fee: fee,
     carried: r2(balance - fromCycles),             // left from earlier (held back / not paid before)
   };
 }
@@ -665,6 +687,6 @@ module.exports = {
   feeMathError, ledgerBreaks, signedAmounts, payoutDays, nextPayoutDay,
   computeFindings, buildDays, monthSummary, cashoutList, summarizeDelivery,
   learnZonePrices, feeFindings, priceTable, zoneOf,
-  payoutCutoff, cashoutsWithExpected, nextPayout,
+  payoutCutoff, cashoutsWithExpected, nextPayout, transferFee, PAYOUT_SCHEDULES,
   tokenInfo, fixTarget, syncedPrice, alertDay, monthReport, reportDue, prevMonth,
 };

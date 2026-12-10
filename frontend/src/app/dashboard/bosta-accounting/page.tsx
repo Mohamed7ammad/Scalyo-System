@@ -508,7 +508,7 @@ export default function BostaAccountingPage() {
                 <div className="min-w-0">
                   <div className="font-bold text-slate-900 dark:text-white">التحويل الجاي: {fmtDay(data.next_payout.day)}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    حسب جدول بوسطة: الأربع بيحوّل تحصيل السبت والحد والاتنين، والاتنين بيحوّل تحصيل التلات والأربع والخميس.
+                    حسب جدول بوسطة: التلات بيحوّل تحصيل السبت والحد، والخميس بيحوّل تحصيل الاتنين والتلات، والحد بيحوّل تحصيل الأربع والخميس (والجمعة).
                   </div>
                 </div>
                 <div dir="ltr" className="shrink-0 text-xl sm:text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">{fmt2(data.next_payout.amount)}</div>
@@ -615,7 +615,7 @@ export default function BostaAccountingPage() {
           {/* Cashouts */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm">
             <div className="font-bold text-slate-900 dark:text-white">التحويلات للبنك</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">بوسطة بتحوّل الاتنين والأربع. علّم ✓ على كل تحويل لما تلاقيه في كشف البنك.</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">بوسطة بتحوّل الحد والتلات والخميس (كانت الاتنين والأربع لحد 9 ديسمبر). علّم ✓ على كل تحويل لما تلاقيه في كشف البنك.</div>
             {data.cashouts.length === 0 && <p className="text-xs text-slate-400 mt-3">مفيش تحويلات في الشهر ده لسه</p>}
             <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
               {data.cashouts.map((c) => (

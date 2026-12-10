@@ -214,6 +214,40 @@ test('payout cutoff: Wednesday pays through Monday, Monday pays through Friday',
   assert.equal(A.payoutCutoff('2026-12-02'), '2026-11-30');
   assert.equal(A.payoutCutoff('2026-11-30'), '2026-11-27');
   assert.equal(A.payoutCutoff('2026-12-01'), null);
+  assert.equal(A.payoutCutoff('2026-12-09'), '2026-12-07', 'last Wednesday payout (old schedule)');
+});
+
+test('payout cutoff from 10 Dec 2026: Sunday, Tuesday, Thursday — each pays through two days before', () => {
+  assert.equal(A.payoutCutoff('2026-12-10'), '2026-12-08', 'Thursday pays Mon + Tue');
+  assert.equal(A.payoutCutoff('2026-12-13'), '2026-12-11', 'Sunday pays Wed + Thu (+ Fri)');
+  assert.equal(A.payoutCutoff('2026-12-15'), '2026-12-13', 'Tuesday pays Sat + Sun');
+  assert.equal(A.payoutCutoff('2026-12-14'), null, 'no Monday payout any more');
+  assert.equal(A.payoutCutoff('2026-12-16'), null, 'no Wednesday payout any more');
+  assert.deepEqual(A.payoutDays('2026-12-07', '2026-12-17'), ['2026-12-07', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-15', '2026-12-17']);
+  assert.equal(A.nextPayoutDay('2026-12-10', true), '2026-12-13');
+  assert.equal(A.nextPayoutDay('2026-12-11', false), '2026-12-13');
+});
+
+test('first three-a-week transfer (THUCOD10DEC26) replayed from the real ledger: exact, 15 EGP fee', () => {
+  const L = [
+    [13733513, 4, '2365.00', '673285.37', '2026-12-08T12:02:02Z', { cashout_id: 'THUCOD10DEC26' }],
+    [13737361, 0, '153857.00', '827142.37', '2026-12-08T21:59:59Z'],
+    [13737362, 1, '12779.40', '814362.97', '2026-12-08T21:59:59Z'],
+    [13754145, 18, '25.00', '814337.97', '2026-12-09T00:00:00Z', { transaction_id: 'Transfer_Fees-09122026', cashout_id: 'WEDCOD09DEC26' }],
+    [13759771, 2, '675625.37', '138712.60', '2026-12-09T00:00:00Z', { transaction_id: 'WEDCOD09DEC26' }],
+    [13761003, 0, '256668.00', '395380.60', '2026-12-09T21:59:59Z'],
+    [13761004, 1, '23183.04', '372197.56', '2026-12-09T21:59:59Z'],
+    [13774276, 18, '15.00', '372182.56', '2026-12-10T00:00:00Z', { transaction_id: 'Transfer_Fees-10122026', cashout_id: 'THUCOD10DEC26' }],
+    [13776948, 2, '138697.60', '233484.96', '2026-12-10T00:00:00Z', { transaction_id: 'THUCOD10DEC26' }],
+  ].map(([bosta_id, category, amount, balance, transaction_date, extra = {}]) => ({ bosta_id, category, amount, balance, transaction_date, ...extra }));
+  const c = A.cashoutsWithExpected(L);
+  assert.deepEqual(c.map((x) => [x.code, x.expected, x.diff]), [['WEDCOD09DEC26', 675625.37, 0], ['THUCOD10DEC26', 138697.6, 0]]);
+  const f = A.computeFindings({ orders: [], rows: [], wallet: L, today: '2026-12-10', now: NOW });
+  assert.equal(f.alerts.filter((a) => a.kind === 'cashout_short' || a.kind === 'cashout_skipped').length, 0);
+  assert.equal(A.transferFee(L), 15);
+  const next = A.nextPayout(L, '2026-12-10');
+  assert.deepEqual([next.day, next.cutoff, next.transfer_fee, next.complete], ['2026-12-13', '2026-12-11', 15, false]);
+  assert.equal(next.amount, 233469.96, 'Wed 9 Dec so far − 15; Thu + Fri still to come');
 });
 
 test('expected transfer = balance at the cutoff − fee; held money is flagged, and caught up later', () => {
