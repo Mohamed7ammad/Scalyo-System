@@ -17,6 +17,7 @@ import {
   Cell,
 } from 'recharts';
 
+import UnassignedSpendCard from '@/components/UnassignedSpendCard';
 import { getProducts, getDashboardStats, getProductsProfitability, getBusinessProfile, getDeliveredOrders, getMediaBuyers, getInTransitOrders, getOrdersByStatus, userRoles } from '@/lib/api';
 import type { DeliveredOrdersResponse, MediaBuyer } from '@/lib/api';
 import OrdersListModal, { OrdersListRow } from '@/components/OrdersListModal';
@@ -2355,6 +2356,11 @@ export default function AnalyticsDashboard() {
             Hidden for affiliate tenants UNTIL they have product data
             (e.g. after a Taager sync populates the profitability rows).
             ══════════════════════════════════════════════════════════ */}
+        {/* «تيستات / صرف غير مربوط بمنتج» — Meta spend in the total that no product carries */}
+        {!isAffiliate && (
+          <UnassignedSpendCard startDate={effectiveDates.startDate} endDate={effectiveDates.endDate}
+            mediaBuyer={mediaBuyer} product={product} />
+        )}
         {/* visible for EVERYONE — e-commerce & affiliate alike */}
         {true && (
         <div className="space-y-3">

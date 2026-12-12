@@ -1196,6 +1196,13 @@ export const getProductsProfitability = (startDate?: string, endDate?: string, p
     `/api/analytics/products-profitability${buildAnalyticsQS(startDate, endDate, product, mediaBuyer)}`
   );
 
+/* «تيستات / صرف غير مربوط بمنتج» — Meta spend with no product SKU (counted in the
+   total ad spend, in no product). Same range / buyer scope as the dashboard. */
+export interface UnassignedSpendCampaign { name: string; spend: number; days: number; first_day: string; last_day: string }
+export interface UnassignedSpendResponse { total: number; campaigns: UnassignedSpendCampaign[] }
+export const getUnassignedSpend = (startDate?: string, endDate?: string, mediaBuyer?: string) =>
+  api.get<UnassignedSpendResponse>(`/api/analytics/unassigned-spend${buildAnalyticsQS(startDate, endDate, undefined, mediaBuyer)}`);
+
 /* ── Delivered Orders (detailed list, grouped by delivery day) ──────────── */
 export interface DeliveredOrderRow {
   id:           number;

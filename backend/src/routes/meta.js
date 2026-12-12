@@ -76,6 +76,11 @@ pool.query(`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS sku           VARCHAR(
        collides with the generic description column used by manual expenses. */
     `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS campaign_name TEXT`
   ))
+  .then(() => pool.query(
+    /* Meta's campaign id — the identity of a synced row (2026-12-13): two
+       campaigns may share a name, and a rename keeps the id. */
+    `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS campaign_id VARCHAR(40)`
+  ))
   .then(() => console.log('✅  Meta: expenses columns ready'))
   .catch((err) => console.warn('⚠️   expenses column migration:', err.message));
 
@@ -488,91 +493,11 @@ router.delete('/accounts/:id', authenticate, requireAdmin, async (req, res) => {
   }
 });
 
-/* ── Manual SKU overrides ────────────────────────────────────────────────────
-   For campaigns that cannot be renamed (deleted, archived, or locked) and
-   whose names don't follow the  SKU-<code>  convention, map the exact
-   campaign name → raw SKU code here.  The lookup is tried BEFORE the regex
-   so it always wins.  Keys are matched case-insensitively after trimming.   */
-const CAMPAIGN_OVERRIDES = {
-  'جهاز البطن مصر - 11/4': 'MASSAG',
-  'جهاز البطن مصر':        'MASSAG',
-};
-
-/**
- * Extract a product SKU from a Meta campaign name.
- *
- * Resolution order:
- *   1. CAMPAIGN_OVERRIDES exact match (case-insensitive trim) → bare code
- *   2. Regex  (SKU|صفقة)-<code>  anywhere in the name          → parsed bare code
- *   3. null  — campaign is not attributable to any product
- *
- * Accepts BOTH the Latin "SKU-" tag (e-commerce convention) and the Arabic
- * "صفقة-" tag (Safqa affiliate convention) before the code, case-insensitively.
- * Returns the bare code UPPERCASED with NO prefix.
- *
- * Campaign name patterns handled:
- *   "جهاز البطن مصر - 11\4"               → "MASSAG"     (override)
- *   "مساج البطن العيد - SKU-MASSAG-5\20"   → "MASSAG"     (regex + date strip)
- *   "عيدية الليزر SKU-IPL-PRO-01-20/5"    → "IPL-PRO-01" (regex + date strip)
- *   "فرشة التنظيف - صفقة-yQASPqV"          → "YQASPQV"    (Safqa tag)
- *   "حملة عشوائية"                         → null
- */
-function escapeRegex(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/* Find a KNOWN SKU as a standalone token anywhere in the campaign name. This is
-   the most robust matcher — it is prefix-/language-agnostic and immune to the
-   RTL marks and character-form variants that make literal "صفقة-" matching
-   fragile. knownSkus must be UPPERCASED + trimmed. Longest SKU wins (so a longer
-   SKU isn't shadowed by a shorter one that is its substring). A token boundary
-   ([^A-Z0-9] or string edge) prevents matching a SKU inside a larger code. */
-function findKnownSku(campaignName, knownSkus) {
-  if (!campaignName || !Array.isArray(knownSkus) || knownSkus.length === 0) return null;
-  const hay = campaignName.toUpperCase();
-  const sorted = knownSkus.filter((s) => s && s.length >= 2).sort((a, b) => b.length - a.length);
-  for (const sku of sorted) {
-    const re = new RegExp('(^|[^A-Z0-9])' + escapeRegex(sku) + '([^A-Z0-9]|$)');
-    if (re.test(hay)) return sku;
-  }
-  return null;
-}
-
-/**
- * Extract a product SKU from a Meta campaign name.
- *
- * Resolution order:
- *   1. CAMPAIGN_OVERRIDES exact match                         → bare code
- *   2. KNOWN-SKU match: any catalogue/Safqa SKU present as a
- *      standalone token anywhere in the name (prefix-agnostic) → that SKU
- *   3. Regex  (SKU|صفقة)-<code>  fallback (for SKUs not yet
- *      in the DB, e.g. a brand-new product)                    → parsed code
- *   4. null  — campaign is not attributable to any product
- *
- * @param {string}   campaignName
- * @param {string[]} [knownSkus]  UPPERCASED + trimmed list of valid SKUs.
- */
-function extractSku(campaignName, knownSkus = []) {
-  if (!campaignName || typeof campaignName !== 'string') return null;
-
-  /* 1 — manual overrides (exact campaign name → code) */
-  const key = campaignName.trim().toLowerCase();
-  for (const [pattern, code] of Object.entries(CAMPAIGN_OVERRIDES)) {
-    if (pattern.trim().toLowerCase() === key) return code.toUpperCase();
-  }
-
-  /* 2 — any KNOWN SKU present anywhere (prefix-agnostic, RTL-mark-proof) */
-  const known = findKnownSku(campaignName, knownSkus);
-  if (known) return known;
-
-  /* 3 — fallback regex: code after "SKU-" (word-bounded) or "صفقة-", trailing
-     date suffix stripped (e.g. "-20/5", "_8/12"). Case-insensitive. */
-  const match = campaignName.match(/(?:\bSKU|صفقة)[-]\s*([A-Za-z0-9\-_]+)/i);
-  if (!match) return null;
-  let raw = match[1].replace(/[-_]?\d{1,2}[/\\]\d{1,2}.*$/, '').trim();
-  if (!raw) return null;
-  return raw.toUpperCase();
-}
+/* ── Campaign name → SKU: services/metaSku.js (pure, shared with the tests and
+   the backfill). classifyCampaign decides per row: a product SKU, a loose
+   model-code match, «unassigned» (kept, sku NULL, counted in the total), or
+   dropped (only on an ad account another tenant shares). */
+const { extractSku, classifyCampaign } = require('../services/metaSku');
 
 /* Load the tenant's valid SKUs (catalogue products + Safqa orders) — the
    known-SKU set the gate matches campaign names against. UPPERCASED + trimmed. */
@@ -796,7 +721,7 @@ async function syncSingleAccount(acct, startDate, endDate) {
      Meta includes it automatically with time_increment=1, but requesting
      it in fields prevents any edge-case where the implicit field is absent. */
   const firstUrl = `${META_GRAPH}/act_${adAccountId}/insights`
-    + `?fields=date_start,spend,campaign_name,actions`
+    + `?fields=date_start,spend,campaign_name,campaign_id,actions`
     + `&time_range=${encodeURIComponent(JSON.stringify({ since: startDate, until: endDate }))}`
     + `&time_increment=1`
     + `&level=campaign`
@@ -931,13 +856,17 @@ async function syncSingleAccount(acct, startDate, endDate) {
         }
       }
 
-      const key = `${rowDate}|${campaignName}`;
+      /* One row per campaign per day, keyed on Meta's campaign ID (2026-12-13):
+         two DIFFERENT campaigns with the same name stay two rows. A row with no
+         id (never seen at level=campaign) falls back to the name. */
+      const campaignId = row.campaign_id ? String(row.campaign_id).slice(0, 40) : null;
+      const key = campaignId ? `${rowDate}|id:${campaignId}` : `${rowDate}|name:${campaignName}`;
       const g = groups.get(key);
       if (g) {
         g.spend         += spend;
-        g.metaPurchases += metaPurchases;   // distinct same-named campaigns → additive
+        g.metaPurchases += metaPurchases;
       } else {
-        groups.set(key, { rowDate, campaignName, spend, metaPurchases });
+        groups.set(key, { rowDate, campaignName, campaignId, spend, metaPurchases });
       }
     }
 
@@ -961,7 +890,15 @@ async function syncSingleAccount(acct, startDate, endDate) {
     const knownSkus = await loadKnownSkus(businessId);
     /* Tenant-ownership set: ONLY SKUs this business actually owns (its catalogue
        products + its own Safqa orders). UPPERCASED+trimmed by loadKnownSkus. */
-    const knownSkuSet = new Set(knownSkus);
+    /* An ad account another tenant ALSO uses (same ad_account_id) — its
+       campaigns without one of OUR SKUs may be theirs, so those stay out.
+       On an account that is ours alone, they are kept as «unassigned». */
+    const { rows: shared } = await pool.query(
+      `SELECT 1 FROM meta_accounts WHERE ad_account_id = $1 AND business_id IS DISTINCT FROM $2 LIMIT 1`,
+      [adAccountId, businessId]
+    );
+    const sharedAccount = shared.length > 0;
+    const byKind = { sku: 0, loose: 0, unassigned: 0, dropped: 0 };
 
     /* Build the rows to write (past the zero-spend + strict SKU gate). */
     const rowsToWrite = [];
@@ -971,21 +908,20 @@ async function syncSingleAccount(acct, startDate, endDate) {
         console.log(`[meta/runSync] ⏭️  Skipping zero-spend key: ${g.rowDate} | "${g.campaignName}"`);
         continue;
       }
-      /* STRICT TENANT-SCOPED SKU GATE — keep a campaign ONLY when its parsed SKU is
-         one THIS tenant actually owns (catalogue product or its own Safqa SKU).
-         A bare "SKU-"/"صفقة-" tag is NOT sufficient: one Meta ad account is often
-         shared across businesses (e.g. an e-commerce account that ALSO runs another
-         tenant's affiliate/Safqa campaigns). extractSku's fallback regex will parse
-         such a foreign tag, so we re-validate the result against the tenant's
-         known-SKU set here and DROP anything it doesn't own — otherwise that foreign
-         spend pollutes this tenant's "All Products" total. Brand/awareness/generic
-         campaigns (no SKU at all) are likewise ignored. */
-      const skuRaw = extractSku(g.campaignName, knownSkus);
-      if (skuRaw === null || !knownSkuSet.has(skuRaw)) {
-        console.log(`[meta/runSync] ⏭️  Ignoring campaign — SKU "${skuRaw ?? 'none'}" not owned by tenant ${businessId}: ${g.rowDate} | "${g.campaignName}" (spend ${spend} dropped)`);
+      /* TENANT-SCOPED SKU GATE (owner, 2026-12-13: the total must equal Meta's).
+         • a SKU this tenant owns (or one unambiguous model-code match) → that product;
+         • no owned SKU on an ad account that is THIS tenant's alone → kept with
+           sku NULL: counted in the total ad spend and shown as «تيستات / صرف غير
+           مربوط بمنتج» — it used to be dropped, which left ~9k of November out;
+         • no owned SKU on an ad account another tenant ALSO uses → dropped, as
+           before: it may be the other tenant's affiliate/Safqa campaign. */
+      const cls = classifyCampaign(g.campaignName, knownSkus, { sharedAccount });
+      byKind[cls.kind] += spend;
+      if (cls.kind === 'dropped') {
+        console.log(`[meta/runSync] ⏭️  Ignoring campaign on a SHARED ad account — SKU "${cls.parsed ?? 'none'}" not owned by tenant ${businessId}: ${g.rowDate} | "${g.campaignName}" (spend ${spend} dropped)`);
         continue;
       }
-      rowsToWrite.push({ date: g.rowDate, name: g.campaignName, spend, purchases: g.metaPurchases, sku: skuRaw });
+      rowsToWrite.push({ date: g.rowDate, name: g.campaignName, campaignId: g.campaignId, spend, purchases: g.metaPurchases, sku: cls.sku });
     }
 
     /* ── REPLACE-IN-RANGE (rename-safe) ──────────────────────────────────────
@@ -1009,17 +945,23 @@ async function syncSingleAccount(acct, startDate, endDate) {
         console.log(`[meta/runSync] 🔄 Replace-in-range: cleared ${del.rowCount} existing row(s) for ${startDate}→${endDate}, account #${metaAccountId}`);
 
         for (const r of rowsToWrite) {
+          /* The range was just cleared and the rows are unique per key, so the
+             conflict clauses are only a backstop. Arbiter indexes (initTenancy):
+             by campaign_id when Meta gave one, else by name. */
           await client.query(
             `INSERT INTO expenses
-               (expense_date, campaign_name, amount, meta_purchases, meta_sync, sku, meta_account_id, business_id, category)
-             VALUES ($1, $2, $3, $4, TRUE, $5, $6, $7, 'إعلانات ميتا وتيك توك')
-             ON CONFLICT (expense_date, campaign_name, business_id, meta_account_id)
+               (expense_date, campaign_name, campaign_id, amount, meta_purchases, meta_sync, sku, meta_account_id, business_id, category)
+             VALUES ($1, $2, $8, $3, $4, TRUE, $5, $6, $7, 'إعلانات ميتا وتيك توك')
+             ON CONFLICT ${r.campaignId
+               ? '(expense_date, campaign_id, business_id, meta_account_id) WHERE campaign_id IS NOT NULL'
+               : '(expense_date, campaign_name, business_id, meta_account_id) WHERE campaign_id IS NULL'}
              DO UPDATE SET
+               campaign_name   = EXCLUDED.campaign_name,
                amount          = EXCLUDED.amount,
                meta_purchases  = EXCLUDED.meta_purchases,
                sku             = EXCLUDED.sku,
                category        = EXCLUDED.category`,
-            [r.date, r.name, r.spend, r.purchases, r.sku, metaAccountId, businessId]
+            [r.date, r.name, r.spend, r.purchases, r.sku, metaAccountId, businessId, r.campaignId]
           );
           totalSpend += r.spend;
           insertedCount++;
@@ -1038,7 +980,8 @@ async function syncSingleAccount(acct, startDate, endDate) {
     const totalSpendRounded = parseFloat(totalSpend.toFixed(2));
     console.log(
       `[meta/runSync]   account #${metaAccountId} done — ${insertedCount} campaign-day row(s), ` +
-      `${insertedDates.size} unique date(s), total spend: ${totalSpendRounded}`
+      `${insertedDates.size} unique date(s), total spend: ${totalSpendRounded}` +
+      ` (product ${byKind.sku.toFixed(2)}, loose ${byKind.loose.toFixed(2)}, unassigned ${byKind.unassigned.toFixed(2)}, dropped ${byKind.dropped.toFixed(2)})`
     );
 
     return {

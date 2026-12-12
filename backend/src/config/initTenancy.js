@@ -285,13 +285,20 @@ async function phase3Enforce() {
      OVERWRITE the first account's spend for that campaign-day. The old index is
      dropped only after the new one exists, so the arbiter is never missing. */
   await pool.query(`DROP INDEX IF EXISTS expenses_campaign_unique_idx`).catch(() => {});
-  await pool.query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS expenses_campaign_acct_uidx
-      ON expenses (expense_date, campaign_name, business_id, meta_account_id)
-  `)
+  /* 2026-12-13: a synced row's identity is Meta's campaign_id (two campaigns
+     can share a name). Rows synced before carry no id and keep the name key.
+     Both new arbiters exist before the old full name index is dropped. */
+  await pool.query(`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS campaign_id VARCHAR(40)`)
+    .then(() => pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS expenses_campaign_id_uidx
+        ON expenses (expense_date, campaign_id, business_id, meta_account_id) WHERE campaign_id IS NOT NULL`))
+    .then(() => pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS expenses_campaign_name_uidx
+        ON expenses (expense_date, campaign_name, business_id, meta_account_id) WHERE campaign_id IS NULL`))
+    .then(() => pool.query(`DROP INDEX IF EXISTS expenses_campaign_acct_uidx`))
     .then(() => pool.query(`DROP INDEX IF EXISTS expenses_campaign_tenant_uidx`))
     .catch((err) =>
-      console.warn('⚠️   Phase 3: expenses_campaign_acct_uidx skipped:', err.message)
+      console.warn('⚠️   Phase 3: expenses campaign arbiters skipped:', err.message)
     );
 
   /* ── 3g. Tenant-aware ad-account uniqueness ──────────────────────────── */

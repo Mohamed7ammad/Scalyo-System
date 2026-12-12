@@ -2358,6 +2358,44 @@ router.get('/delivered-orders', authenticate, async (req, res) => {
    Returns a plain string[] (original-case names); '[]' on any error so the UI
    degrades to just "كل الحملات".
    ════════════════════════════════════════════════════════════════════ */
+/* GET /api/analytics/unassigned-spend — «تيستات / صرف غير مربوط بمنتج»
+   (owner, 2026-12-13). Meta spend whose campaign name carries no product SKU of
+   this tenant is synced with sku NULL (routes/meta.js → services/metaSku.js):
+   it IS in the dashboard's total ad spend and net profit, and in no product.
+   This lists it per campaign for the same range / buyer scope as /dashboard. */
+router.get('/unassigned-spend', authenticate, async (req, res) => {
+  if (!hasAnyRole(req.user, 'admin', 'media_buyer')) {
+    return res.status(403).json({ error: 'غير مصرح لك بعرض الحملات' });
+  }
+  const ymd = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  try {
+    const scope = await resolveAnalyticsScope(req);
+    const { rows } = await pool.query(
+      `SELECT campaign_name AS name,
+              ROUND(SUM(amount)::numeric, 2)::float AS spend,
+              COUNT(DISTINCT expense_date)::int     AS days,
+              TO_CHAR(MIN(expense_date), 'YYYY-MM-DD') AS first_day,
+              TO_CHAR(MAX(expense_date), 'YYYY-MM-DD') AS last_day
+         FROM expenses
+        WHERE business_id = $1::integer AND meta_sync = TRUE
+          AND COALESCE(TRIM(sku), '') = ''
+          AND ($2::date IS NULL OR expense_date >= $2::date)
+          AND ($3::date IS NULL OR expense_date <= $3::date)
+          AND ($4::int[] IS NULL OR meta_account_id = ANY($4))
+        GROUP BY campaign_name
+        ORDER BY spend DESC, name
+        LIMIT 200`,
+      [req.user.business_id, ymd(req.query.startDate), ymd(req.query.endDate), scopeAdAcc(scope)]
+    );
+    const total = Math.round(rows.reduce((s, r) => s + (Number(r.spend) || 0), 0) * 100) / 100;
+    res.set('Cache-Control', 'no-store');
+    return res.json({ total, campaigns: rows });
+  } catch (err) {
+    console.error('[analytics/unassigned-spend] failed:', err.message);
+    return res.status(500).json({ error: 'تعذّر تحميل الصرف غير المربوط بمنتج' });
+  }
+});
+
 router.get('/campaigns', authenticate, async (req, res) => {
   const role = req.user?.role;
   if (!hasAnyRole(req.user, 'admin', 'media_buyer')) {

@@ -52,10 +52,16 @@ function startMetaSyncCron() {
     /* Cooldown is PER AD ACCOUNT (inside runMetaSync): an account that just hit
        an API error is skipped for 2 h while every other account keeps syncing. */
 
-    const yesterday = localDateStr(-1);
+    /* Meta keeps revising a day's spend after it ends (late conversions,
+       billing adjustments): yesterday→today alone left ~1k of November behind
+       (2026-12-13). Once a day — the 04:00 tick — the last 7 days are
+       re-fetched and replaced. */
+    const now       = new Date();
+    const weekly    = now.getHours() === 4 && now.getMinutes() < 30;
+    const yesterday = localDateStr(weekly ? -7 : -1);
     const today     = localDateStr(0);
 
-    console.log(`[CRON] Auto-syncing Meta Ads for ${yesterday} → ${today} …`);
+    console.log(`[CRON] Auto-syncing Meta Ads for ${yesterday} → ${today}${weekly ? ' (daily 7-day refresh)' : ''} …`);
 
     try {
       /* ignoreCooldown is NOT set here — cron syncs are gated by the cooldown.
