@@ -1786,7 +1786,11 @@ export interface BostaAccountingResponse {
     fee_extra: { count: number; amount: number };
   };
   /** Bosta's base price per governorate (learned from the last 90 days), before insurance / opening / VAT */
-  prices: { city: string; delivered: number | null; returned: number | null; crp: number | null; other: number[]; count: number }[];
+  prices: { city: string; delivered: number | null; returned: number | null; crp: number | null; other: number[]; count: number;
+            /* Bosta's written list from 13 Dec 2026 (fuel increase), before VAT */
+            new_delivered?: number | null; new_returned?: number | null; new_crp?: number | null }[];
+  /* shipments charged since 13 Dec 2026 vs Bosta's new list */
+  price_check?: { from: string; count: number; at_list: number; below: number; above: number; old_price: number; below_sum: number; above_sum: number };
   days: BostaAccountingDay[];
   cashouts: BostaCashout[];
   alerts: BostaAlert[];

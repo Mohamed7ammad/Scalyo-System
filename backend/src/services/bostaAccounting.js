@@ -144,7 +144,15 @@ function nextPayoutDay(today, paidToday) {
    — the only sizes that cost more; Large / X-Large cost the same as Normal) or a
    one-off far-zone price (usually the real address is elsewhere). Bulk orders
    (3+ pieces) are allowed to be big. VAT (14%) is added to every extra.
+
+   Effective-dated (2026-12-13, Bosta's fuel-cost list — services/bostaPricing.js):
+   prices are learned ONLY from shipments before the cutover, so the new prices
+   never mix into the old ones. A shipment delivered / returned on or after it is
+   checked against the written list instead: zone price + the size surcharge
+   (Large +6, X-Large +11 are the list, not an alert) + the remote-area +3 on
+   Cairo / Giza / Kalioubia. One still billed at the old (lower) price passes.
    ════════════════════════════════════════════════════════════════════════════ */
+const P = require('./bostaPricing');
 const VAT = 1.14;
 const TIER_MIN = 3;
 const BULK_QTY = 3;
@@ -158,12 +166,16 @@ function zoneOf(r) {
 }
 const sizeOf = (r) => String(rawOf(r).size ?? r.size ?? 'Normal');
 const baseFee = (r) => num(rawOf(r).shipping_fees ?? r.shipping_fees);
+/** The day a shipment's price is set by: delivered → its delivery day, else the wallet row's day. */
+const priceDay = (r) => cairoDay(rawOf(r).delivered_at ?? r.delivered_at) ?? cairoDay(r.cycle_date);
+const onNewList = (r) => { const d = priceDay(r); return !!d && d >= P.CUTOVER; };
+const LIST_SIZES = new Set(['Normal', 'Small', 'Medium', 'Large', 'X-Large']);   // their surcharge is the list
 
-/** zone key → { price, tiers:Set, count } from the Normal parcels in `rows`. */
+/** zone key → { price, tiers:Set, count } from the Normal parcels in `rows` (before the cutover only). */
 function learnZonePrices(rows) {
   const seen = new Map();
   for (const r of rows) {
-    if (sizeOf(r) !== 'Normal') continue;
+    if (sizeOf(r) !== 'Normal' || onNewList(r)) continue;
     const z = zoneOf(r);
     const m = seen.get(z.key) ?? seen.set(z.key, new Map()).get(z.key);
     const f = baseFee(r);
@@ -179,6 +191,28 @@ function learnZonePrices(rows) {
   return out;
 }
 
+/** One shipment against its zone price → null when the price isn't known, else
+    { expected (the zone's Normal price), flag: 'size' | 'zone' | null }. */
+function judgeFee(r, prices) {
+  const z = zoneOf(r), base = baseFee(r), size = sizeOf(r);
+  if (onNewList(r)) {
+    const lp = P.listPrice({ day: priceDay(r), kind: z.kind, city: z.city, size });
+    if (!lp) return null;                                             // unknown governorate / size: no guess
+    const roomy = lp.allowed - lp.price;                              // the remote-area +3 where it can apply
+    let flag = null;
+    if (base > lp.allowed + 0.5) flag = size === 'Normal' ? 'zone' : 'size';
+    else if (!LIST_SIZES.has(size) && base > lp.normal + roomy + 0.5) flag = 'size';   // White Bag / bulky = bigger than it should be?
+    return { expected: lp.normal, flag };
+  }
+  const p = prices.get(z.key); if (!p) return null;
+  let flag = null;
+  if (base > p.price + 0.5) {
+    if (size !== 'Normal') flag = 'size';
+    else if (!p.tiers.has(base)) flag = 'zone';                       // not a real second zone price
+  }
+  return { expected: p.price, flag };
+}
+
 /** The fee findings for rows since `start`; `learnFrom` = all stored rows (prices). */
 function feeFindings({ rows, learnFrom = rows, ordersByTrk, start = START }) {
   const prices = learnZonePrices(learnFrom);
@@ -187,12 +221,11 @@ function feeFindings({ rows, learnFrom = rows, ordersByTrk, start = START }) {
   for (const r of learnFrom) {
     const o = ordersByTrk.get(String(r.tracking).trim());
     if (!o?.product || num(o.quantity) >= BULK_QTY) continue;
-    const z = zoneOf(r); const p = prices.get(z.key); if (!p) continue;
+    const j = judgeFee(r, prices); if (!j) continue;
     const pp = perProduct.get(o.product) ?? perProduct.set(o.product, { normal: 0, extra: 0, extraSum: 0, sizes: {} }).get(o.product);
     const size = sizeOf(r);
     pp.sizes[size] = (pp.sizes[size] ?? 0) + 1;
-    const ex = baseFee(r) - p.price;
-    if (size !== 'Normal' && ex > 0.5) { pp.extra++; pp.extraSum += ex * VAT; } else pp.normal++;
+    if (j.flag === 'size') { pp.extra++; pp.extraSum += (baseFee(r) - j.expected) * VAT; } else pp.normal++;
   }
   const mixed = new Set();
   for (const [product, pp] of perProduct) {
@@ -205,21 +238,20 @@ function feeFindings({ rows, learnFrom = rows, ordersByTrk, start = START }) {
   for (const r of rows) {
     const day = cairoDay(r.cycle_date);
     if (!day || day < start) continue;
-    const z = zoneOf(r); const p = prices.get(z.key); if (!p) continue;
-    const base = baseFee(r), size = sizeOf(r);
-    if (base <= p.price + 0.5) continue;
-    if (size === 'Normal' && p.tiers.has(base)) continue;            // a real second zone price
+    const j = judgeFee(r, prices); if (!j || !j.flag) continue;
+    const z = zoneOf(r), base = baseFee(r), size = sizeOf(r);
     const trk = String(r.tracking).trim();
     const o = ordersByTrk.get(trk);
-    const extra = r2((base - p.price) * VAT);
-    if (size !== 'Normal') {
+    const extra = r2((base - j.expected) * VAT);
+    const list = onNewList(r) ? P.CUTOVER : undefined;                // which price list it was checked against
+    if (j.flag === 'size') {
       if (o && num(o.quantity) >= BULK_QTY) continue;                // a bulk order may be big
       alerts.push({ kind: 'fee_size', severity: o?.product && mixed.has(o.product) ? 'low' : 'medium', key: `fee_size:${r.row_id}`,
-        order_id: o?.id ?? null, tracking: trk, expected: p.price, actual: base,
-        details: { day, kind: z.kind, city: z.city, size, extra, quantity: o ? num(o.quantity) || 1 : null } });
+        order_id: o?.id ?? null, tracking: trk, expected: j.expected, actual: base,
+        details: { day, kind: z.kind, city: z.city, size, extra, quantity: o ? num(o.quantity) || 1 : null, list } });
     } else {
       alerts.push({ kind: 'fee_zone', severity: 'low', key: `fee_zone:${r.row_id}`, order_id: o?.id ?? null, tracking: trk,
-        expected: p.price, actual: base, details: { day, kind: z.kind, city: z.city, extra } });
+        expected: j.expected, actual: base, details: { day, kind: z.kind, city: z.city, extra, list } });
     }
   }
   return alerts;
@@ -236,10 +268,40 @@ function priceTable(rows) {
     c[kind] = p.price;
     if (kind === 'delivered') { c.count = p.count; c.other = [...p.tiers].filter((f) => f !== p.price).sort((a, b) => a - b); }
   }
+  /* Bosta's written list from 13 Dec 2026, next to what we used to pay */
+  for (const c of cities.values()) {
+    const at = (kind) => P.listPrice({ day: P.CUTOVER, kind, city: c.city })?.normal ?? null;
+    c.new_delivered = at('delivered'); c.new_returned = at('returned'); c.new_crp = at('crp');
+  }
   return [...cities.values()].filter((c) => c.delivered !== null || c.returned !== null)
     .sort((a, b) => (a.delivered ?? 999) - (b.delivered ?? 999) || b.count - a.count);
 }
 
+
+/** The first real charges on the 13 Dec 2026 list: every shipment on or after the
+    cutover vs the list price (zone + size; the remote +3 counts as «at list»).
+    below = our plan prices it lower than the email (a discount, or still the old
+    price for a parcel that went out before), above = over the list. */
+function listCheck(rows) {
+  const out = { from: P.CUTOVER, count: 0, at_list: 0, below: 0, above: 0, old_price: 0, below_sum: 0, above_sum: 0, by_kind: {} };
+  const prices = learnZonePrices(rows);
+  for (const r of rows) {
+    if (!onNewList(r)) continue;
+    const z = zoneOf(r), base = baseFee(r);
+    const lp = P.listPrice({ day: priceDay(r), kind: z.kind, city: z.city, size: sizeOf(r) });
+    if (!lp) continue;
+    const k = out.by_kind[z.kind] ?? (out.by_kind[z.kind] = { count: 0, at_list: 0, below: 0, above: 0 });
+    out.count++; k.count++;
+    if (base > lp.allowed + 0.5) { out.above++; k.above++; out.above_sum += (base - lp.allowed) * VAT; }
+    else if (base >= lp.price - 0.5) { out.at_list++; k.at_list++; }
+    else {
+      out.below++; k.below++; out.below_sum += (lp.price - base) * VAT;
+      if (sizeOf(r) === 'Normal' && prices.get(z.key)?.tiers.has(base)) out.old_price++;
+    }
+  }
+  out.below_sum = r2(out.below_sum); out.above_sum = r2(out.above_sum);
+  return out;
+}
 
 /* ════════════════════════════════════════════════════════════════════════════
    Payouts — Bosta's own schedule (its cashout guide in the dashboard).
@@ -686,7 +748,7 @@ module.exports = {
   num, r2, cairoDay, addDays, daysBetween, kindOf, rowMoney, askedAmount,
   feeMathError, ledgerBreaks, signedAmounts, payoutDays, nextPayoutDay,
   computeFindings, buildDays, monthSummary, cashoutList, summarizeDelivery,
-  learnZonePrices, feeFindings, priceTable, zoneOf,
+  learnZonePrices, feeFindings, priceTable, zoneOf, judgeFee, priceDay, listCheck,
   payoutCutoff, cashoutsWithExpected, nextPayout, transferFee, PAYOUT_SCHEDULES,
   tokenInfo, fixTarget, syncedPrice, alertDay, monthReport, reportDue, prevMonth,
 };

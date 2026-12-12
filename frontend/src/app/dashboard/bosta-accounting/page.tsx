@@ -118,14 +118,14 @@ function alertText(a: BostaAlert): AlertText {
     case 'fee_size':
       return {
         title: 'اتحسب بحجم أكبر وسعر أعلى',
-        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب <b>«{sizeAr(d.size)}»</b> بسعر شحن {fmt(act)} بدل {fmt(exp)} اللي بتدفعه عادةً هناك
+        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب <b>«{sizeAr(d.size)}»</b> بسعر شحن {fmt(act)} بدل {fmt(exp)} {d.list ? 'سعر بوسطة الجديد هناك' : 'اللي بتدفعه عادةً هناك'}
           {Number(d.quantity) > 1 ? ` (${String(d.quantity)} قطع)` : ' (قطعة واحدة)'}. الزيادة <b className="text-red-600 dark:text-red-400">{fmt2(d.extra as number)} ج</b> بالضريبة.
           {' '}لو المنتج صغير، اطلب من بوسطة يرجّعوا الفرق.</>,
       };
     case 'fee_zone':
       return {
         title: 'اتحسب بسعر منطقة أبعد',
-        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب {fmt(act)} بدل {fmt(exp)} (زيادة {fmt2(d.extra as number)} ج بالضريبة). غالبًا العنوان الحقيقي للعميل في منطقة أبعد من المحافظة المكتوبة. لو العنوان فعلًا في {cityAr(d.city)}، يبقى غلط من بوسطة.</>,
+        body: <>{ROW_KIND_AR[String(d.kind)] ?? String(d.kind)} في {cityAr(d.city)} اتحسب {fmt(act)} بدل {fmt(exp)}{d.list ? ' (سعر بوسطة الجديد)' : ''} (زيادة {fmt2(d.extra as number)} ج بالضريبة). غالبًا العنوان الحقيقي للعميل في منطقة أبعد من المحافظة المكتوبة. لو العنوان فعلًا في {cityAr(d.city)}، يبقى غلط من بوسطة.</>,
       };
     case 'product_size_mixed': {
       const sizes = (d.sizes ?? {}) as Record<string, number>;
@@ -668,8 +668,9 @@ export default function BostaAccountingPage() {
               <div className="min-w-0">
                 <div className="font-bold text-slate-900 dark:text-white">أسعار شحن بوسطة</div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                  السعر اللي بوسطة بتحاسبك بيه فعلًا في كل محافظة (آخر 3 شهور). كل شحنة بتتقارن بسعر محافظتها، ولو اتحسبت أغلى بتطلعلك فوق.
-                  على السعر ده بيتزود: تأمين 10 + فتح شحنة 5 + ضريبة 14%.
+                  السعر اللي بوسطة كانت بتحاسبك بيه فعلًا في كل محافظة لحد 12 ديسمبر، وجنبه السعر الجديد من الأحد 13 ديسمبر (زيادة الوقود) لكل شحنة بتخرج للتوصيل من اليوم ده.
+                  كل شحنة بتتقارن بسعر يومها، ولو اتحسبت أغلى بتطلعلك فوق.
+                  على السعر بيتزود: تأمين 10 + فتح شحنة (5 قبل 13 ديسمبر، 7 بعده) + ضريبة 14%. من 13 ديسمبر كمان: مقاس كبير +6، كبير جدًا +11، كيس أبيض +17، ومناطق القاهرة والجيزة البعيدة +3.
                 </div>
               </div>
               <div className="shrink-0 text-left">
@@ -679,19 +680,30 @@ export default function BostaAccountingPage() {
               </div>
             </div>
             <div className="mt-3 grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-1.5 text-sm">
-              <div className="text-xs text-slate-500 dark:text-slate-400">المحافظة</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">المحافظة <span className="text-[10px]">(قديم ← جديد)</span></div>
               <div className="text-xs text-slate-500 dark:text-slate-400 text-left">تسليم</div>
               <div className="text-xs text-slate-500 dark:text-slate-400 text-left">مرتجع</div>
               <div className="text-xs text-slate-500 dark:text-slate-400 text-left">استرجاع</div>
               {data.prices.map((p) => (
                 <div key={p.city} className="contents">
                   <div className="text-slate-700 dark:text-slate-300 min-w-0">{cityAr(p.city)}{p.other.length > 0 && <span className="text-[11px] text-slate-500"> (وفيه منطقة بـ {p.other.join(' و ')})</span>}</div>
-                  <div className="tabular-nums text-left">{p.delivered ?? '—'}</div>
-                  <div className="tabular-nums text-left text-slate-500">{p.returned ?? '—'}</div>
-                  <div className="tabular-nums text-left text-slate-500">{p.crp ?? '—'}</div>
+                  <PriceCell old={p.delivered} now={p.new_delivered} strong />
+                  <PriceCell old={p.returned} now={p.new_returned} />
+                  <PriceCell old={p.crp} now={p.new_crp} />
                 </div>
               ))}
             </div>
+            {data.price_check && (
+              <div className="mt-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {data.price_check.count === 0 ? (
+                  <>لسه مفيش شحنات اتحاسبت من 13 ديسمبر. أول ما تيجي هتظهر هنا: اتحسبت بالسعر الجديد ولا أقل (خصم في خطتك) ولا أعلى.</>
+                ) : (
+                  <>من 13 ديسمبر: <b>{fmt(data.price_check.count)}</b> شحنة — {fmt(data.price_check.at_list)} بالسعر الجديد بالظبط
+                    {data.price_check.below > 0 && <>، {fmt(data.price_check.below)} أقل منه ({fmt2(data.price_check.below_sum)} ج وفّرتها{data.price_check.old_price > 0 ? `، منهم ${fmt(data.price_check.old_price)} لسه بالسعر القديم` : ''})</>}
+                    {data.price_check.above > 0 && <>، <b className="text-red-600 dark:text-red-400">{fmt(data.price_check.above)} أعلى منه ({fmt2(data.price_check.above_sum)} ج)</b></>}.</>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Fees by kind */}
@@ -708,6 +720,16 @@ export default function BostaAccountingPage() {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/* old price → the 13 Dec 2026 list (only the old one when the governorate isn't on it) */
+function PriceCell({ old, now, strong = false }: { old: number | null; now?: number | null; strong?: boolean }) {
+  return (
+    <div className={`tabular-nums text-left whitespace-nowrap ${strong ? '' : 'text-slate-500'}`} dir="ltr">
+      {old ?? '—'}
+      {now != null && now !== old && <span className="text-amber-700 dark:text-amber-400 font-semibold"> → {now}</span>}
     </div>
   );
 }

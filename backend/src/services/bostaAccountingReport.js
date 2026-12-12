@@ -55,7 +55,7 @@ async function monthPayload(bid, monthQuery, now = new Date()) {
     [bid, `${from}T00:00:00+02:00`, `${monthEnd}T00:00:00+02:00`]);
   /* Bosta's price per governorate, learned from the last 90 days of shipments */
   const { rows: priceRows } = await pool.query(
-    `SELECT type, status, size, dropoff_city, shipping_fees, raw->>'pickup_city' AS pickup_city
+    `SELECT type, status, size, dropoff_city, shipping_fees, raw->>'pickup_city' AS pickup_city, cycle_date, delivered_at
        FROM bosta_cycle_rows WHERE business_id = $1 AND cycle_date >= NOW() - INTERVAL '90 days'`, [bid]);
   /* what this month's shipments cost above their zone price (from the fee alerts) */
   const { rows: [extra] } = await pool.query(
@@ -82,6 +82,8 @@ async function monthPayload(bid, monthQuery, now = new Date()) {
     summary: { bosta: summary.bosta, wallet: summary.wallet, ours: summary.ours,
                fee_extra: { count: extra.count, amount: A.r2(A.num(extra.amount)) } },
     prices: A.priceTable(priceRows),
+    /* the first real charges on Bosta's 13 Dec 2026 list: at list / below (a plan discount) / above */
+    price_check: A.listCheck(priceRows),
     days: summary.days,
     cashouts,
     alerts: alertsQ.rows,
