@@ -9,7 +9,7 @@ import AutoGrowTextarea from '@/components/AutoGrowTextarea';
 import { serverNow, onServerClockChange } from '@/lib/serverClock';
 import { useIsMobile } from '@/lib/useIsMobile';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Order, logNoAnswerAttempt } from '@/lib/api';
+import { Order, SiblingOrder, logNoAnswerAttempt } from '@/lib/api';
 import { GOVERNORATES, resolveGovernorate, computeLostOrderTotal } from '@/lib/shipping';
 
 /* ── Virtualization (@tanstack/react-virtual) ────────────────────────────────
@@ -1922,27 +1922,40 @@ function CustomerFrequencyBadge({ order }: { order: Order }) {
    before calling. The ids come with the row (GET /api/orders, per phone);
    this row's own id is dropped. Hidden on rows that are already closed.    */
 const SIBLING_QUIET = ['تم التوصيل', 'تم الإرجاع', 'جاري الإعادة', 'تم الرفض', 'ملغي - عدم رد نهائي', 'مغلق - لن يشحن', 'مغلق - منتج متوقف'];
+/* owner, 2026-12-16: the warning must say WHICH product the other order is —
+   the same product = probably a duplicate, a different one = maybe a second buy */
+const sameProduct = (a?: string | null, b?: string | null) =>
+  !!a && !!b && a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
 function OpenSiblingOrdersBadge({ order }: { order: Order }) {
   if (SIBLING_QUIET.includes(String(order.Status ?? '').trim())) return null;
-  const others = (ids?: number[] | null) => (ids ?? []).map(Number).filter((id) => id !== Number(order.id));
-  const shipping  = others(order.shipping_order_ids);
-  const confirmed = others(order.confirmed_order_ids);
-  if (!shipping.length && !confirmed.length) return null;
-  const nums = (ids: number[]) => ids.map((id) => `#${id}`).join('، ');
+  const others = (list?: SiblingOrder[] | null) => (list ?? []).filter((s) => Number(s.id) !== Number(order.id));
+  const rows = [
+    ...others(order.shipping_orders).map((s) => ({ ...s, way: 'ship' as const })),
+    ...others(order.confirmed_orders).map((s) => ({ ...s, way: 'confirmed' as const })),
+  ];
+  if (!rows.length) return null;
   return (
-    <div className="mt-1 max-w-[240px] space-y-1">
-      {shipping.length > 0 && (
-        <span title="العميل ده عنده أوردر تاني خرج مع بوسطة ولسه في الطريق — اتأكدي إنه مش نفس الطلب قبل ما تأكدي"
-          className="flex items-start gap-1 px-2 py-1 rounded-md text-xs font-bold leading-snug bg-red-600 text-white shadow-sm dark:bg-red-500">
-          🚚 عنده أوردر في الطريق {nums(shipping)} — اتأكدي إنه مش نفس الطلب
-        </span>
-      )}
-      {confirmed.length > 0 && (
-        <span title="العميل ده عنده أوردر تاني متأكد ولسه ماتشحنش — اتأكدي إنه مش نفس الطلب قبل ما تأكدي"
-          className="flex items-start gap-1 px-2 py-1 rounded-md text-xs font-bold leading-snug bg-orange-500 text-white shadow-sm">
-          📦 عنده أوردر متأكد لسه ماتشحنش {nums(confirmed)}
-        </span>
-      )}
+    <div className="mt-1 max-w-[260px] space-y-1">
+      {rows.map((s) => {
+        const same = sameProduct(s.product, order.ProductName);
+        return (
+          <div key={s.id}
+            title={s.way === 'ship'
+              ? 'العميل ده عنده أوردر تاني خرج مع بوسطة ولسه في الطريق — اتأكدي إنه مش نفس الطلب قبل ما تأكدي'
+              : 'العميل ده عنده أوردر تاني متأكد ولسه ماتشحنش — اتأكدي إنه مش نفس الطلب قبل ما تأكدي'}
+            className={`px-2 py-1 rounded-md text-xs leading-snug text-white shadow-sm ${s.way === 'ship' ? 'bg-red-600 dark:bg-red-500' : 'bg-orange-500'}`}>
+            <div className="font-bold">
+              {s.way === 'ship' ? '🚚 عنده أوردر في الطريق' : '📦 عنده أوردر متأكد لسه ماتشحنش'} #{s.id}
+            </div>
+            <div className="break-words">
+              {s.product || 'منتج غير معروف'}{Number(s.qty) > 1 ? ` × ${s.qty}` : ''}
+              <span className="mr-1 inline-block px-1.5 rounded bg-white/25 font-bold whitespace-nowrap">
+                {same ? 'نفس المنتج' : 'منتج تاني'}
+              </span>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -459,10 +459,11 @@ router.get('/', authenticate, async (req, res) => {
               COALESCE(h.returned_orders_count,  0) AS returned_orders_count,
               /* the customer's orders that will SHIP or are on the way (owner,
                  2026-12-16: an agent confirmed a second dash cam while the first
-                 was out for delivery — the badge must say so). The row's own id
-                 is in the list too; the badge drops it. */
-              h.shipping_order_ids,
-              h.confirmed_order_ids`;
+                 was out for delivery — the badge must say so, with WHICH
+                 product). [{id, product, qty}]; the row's own order is in the
+                 list too, the badge drops it. */
+              h.shipping_orders,
+              h.confirmed_orders`;
     const FREQ_JOIN = `
          LEFT JOIN (
            SELECT regexp_replace(COALESCE("Phone", ''), '\\D', '', 'g') AS phone_key,
@@ -470,8 +471,8 @@ router.get('/', authenticate, async (req, res) => {
                   COUNT(*) FILTER (WHERE TRIM("Status") = 'تم التوصيل')::int            AS delivered_orders_count,
                   COUNT(*) FILTER (WHERE TRIM("Status") = 'تم الرفض')::int              AS canceled_orders_count,
                   COUNT(*) FILTER (WHERE TRIM("Status") IN ('تم الإرجاع', 'جاري الإعادة'))::int AS returned_orders_count,
-                  array_agg(id ORDER BY id) FILTER (WHERE TRIM("Status") = 'تم الشحن')   AS shipping_order_ids,
-                  array_agg(id ORDER BY id) FILTER (WHERE TRIM("Status") = 'تم التأكيد') AS confirmed_order_ids
+                  json_agg(json_build_object('id', id, 'product', "ProductName", 'qty', quantity) ORDER BY id) FILTER (WHERE TRIM("Status") = 'تم الشحن')   AS shipping_orders,
+                  json_agg(json_build_object('id', id, 'product', "ProductName", 'qty', quantity) ORDER BY id) FILTER (WHERE TRIM("Status") = 'تم التأكيد') AS confirmed_orders
              FROM orders
             WHERE business_id = $1
             GROUP BY 1
@@ -491,8 +492,8 @@ router.get('/', authenticate, async (req, res) => {
                   COUNT(*) FILTER (WHERE TRIM(x."Status") = 'تم التوصيل')::int            AS delivered_orders_count,
                   COUNT(*) FILTER (WHERE TRIM(x."Status") = 'تم الرفض')::int              AS canceled_orders_count,
                   COUNT(*) FILTER (WHERE TRIM(x."Status") IN ('تم الإرجاع', 'جاري الإعادة'))::int AS returned_orders_count,
-                  array_agg(x.id ORDER BY x.id) FILTER (WHERE TRIM(x."Status") = 'تم الشحن')   AS shipping_order_ids,
-                  array_agg(x.id ORDER BY x.id) FILTER (WHERE TRIM(x."Status") = 'تم التأكيد') AS confirmed_order_ids
+                  json_agg(json_build_object('id', x.id, 'product', x."ProductName", 'qty', x.quantity) ORDER BY x.id) FILTER (WHERE TRIM(x."Status") = 'تم الشحن')   AS shipping_orders,
+                  json_agg(json_build_object('id', x.id, 'product', x."ProductName", 'qty', x.quantity) ORDER BY x.id) FILTER (WHERE TRIM(x."Status") = 'تم التأكيد') AS confirmed_orders
              FROM orders x
             WHERE x.business_id = $1
               AND ${PHONE_KEY('x')} IN (SELECT _phone_key FROM page WHERE _phone_key <> '')
