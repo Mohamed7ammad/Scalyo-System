@@ -69,6 +69,10 @@ export interface Order {
   delivered_orders_count?: number; // of those, Status = 'تم التوصيل'
   canceled_orders_count?: number;  // of those, Status = 'تم الرفض' (confirmation-call cancel)
   returned_orders_count?: number;  // of those, Status = 'تم الإرجاع' or 'جاري الإعادة' (shipped & bounced)
+  /* ids of this phone's orders that are on the way (تم الشحن) / confirmed and
+     about to ship (تم التأكيد) — this row's own id included; null when none */
+  shipping_order_ids?: number[] | null;
+  confirmed_order_ids?: number[] | null;
 }
 
 export interface ShippingResultRow {

@@ -1913,6 +1913,41 @@ function CustomerFrequencyBadge({ order }: { order: Order }) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
+   OpenSiblingOrdersBadge — the SAME customer has another order that is on the
+   way (تم الشحن) or confirmed and about to ship (تم التأكيد).
+   ═══════════════════════════════════════════════════════════════════════════
+   Owner, 2026-12-16: an agent confirmed a second dash cam because the row only
+   said «عميل متكرر (2 طلبات)» — nothing said the first one was already out for
+   delivery. Solid red, with the other order's number, so it can't be missed
+   before calling. The ids come with the row (GET /api/orders, per phone);
+   this row's own id is dropped. Hidden on rows that are already closed.    */
+const SIBLING_QUIET = ['تم التوصيل', 'تم الإرجاع', 'جاري الإعادة', 'تم الرفض', 'ملغي - عدم رد نهائي', 'مغلق - لن يشحن', 'مغلق - منتج متوقف'];
+function OpenSiblingOrdersBadge({ order }: { order: Order }) {
+  if (SIBLING_QUIET.includes(String(order.Status ?? '').trim())) return null;
+  const others = (ids?: number[] | null) => (ids ?? []).map(Number).filter((id) => id !== Number(order.id));
+  const shipping  = others(order.shipping_order_ids);
+  const confirmed = others(order.confirmed_order_ids);
+  if (!shipping.length && !confirmed.length) return null;
+  const nums = (ids: number[]) => ids.map((id) => `#${id}`).join('، ');
+  return (
+    <div className="mt-1 max-w-[240px] space-y-1">
+      {shipping.length > 0 && (
+        <span title="العميل ده عنده أوردر تاني خرج مع بوسطة ولسه في الطريق — اتأكدي إنه مش نفس الطلب قبل ما تأكدي"
+          className="flex items-start gap-1 px-2 py-1 rounded-md text-xs font-bold leading-snug bg-red-600 text-white shadow-sm dark:bg-red-500">
+          🚚 عنده أوردر في الطريق {nums(shipping)} — اتأكدي إنه مش نفس الطلب
+        </span>
+      )}
+      {confirmed.length > 0 && (
+        <span title="العميل ده عنده أوردر تاني متأكد ولسه ماتشحنش — اتأكدي إنه مش نفس الطلب قبل ما تأكدي"
+          className="flex items-start gap-1 px-2 py-1 rounded-md text-xs font-bold leading-snug bg-orange-500 text-white shadow-sm">
+          📦 عنده أوردر متأكد لسه ماتشحنش {nums(confirmed)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
    ResendBadge — the returns team sent this returned order back (إعادة إرسال).
    ═══════════════════════════════════════════════════════════════════════════
    Solid orange so the agent can't miss it before calling, plus the returns
@@ -2248,6 +2283,9 @@ const OrderRow = memo(function OrderRow({
 
       {/* Customer frequency — local delivery-history breakdown (see component) */}
       <CustomerFrequencyBadge order={order} />
+
+      {/* Another order of this customer is on the way / about to ship (see component) */}
+      <OpenSiblingOrdersBadge order={order} />
 
       {/* Sent back by the returns team — badge + their note (see component) */}
       <ResendBadge order={order} />
